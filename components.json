@@ -42,6 +42,7 @@
           "VOUCHRYX_XAA_REQUIRE_DPOP": { "required": false },
           "VOUCHRYX_ALLOWED_AUDIENCES": { "required": false },
           "VOUCHRYX_AGENTS": { "required": false },
+          "VOUCHRYX_AGENTS_FILE": { "required": false },
           "VOUCHRYX_WORKLOAD_ISSUERS": { "required": false },
           "VOUCHRYX_JWKS_RELOAD_SECONDS": { "required": false },
           "VOUCHRYX_SIGNING_KEYS_PUBLISHED": { "required": false },

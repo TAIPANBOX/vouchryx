@@ -303,6 +303,43 @@ fault "issuer keys: the exchange asks FindIssuer, as it must" \
   internal/api/api.go 'func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {' 'func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) { _, _ = s.Cfg.FindIssuer("x")' \
   pass ./scripts/issuer-keys-come-from-the-source.sh
 
+# --- ./scripts/agents-have-one-reading.sh -----------------------------------
+# Invariant 33: one reading of an agent table, used by the start and the reload,
+# and main reloads on its interval and on SIGHUP.
+fault "agents: the agent grant builds its own registry" \
+  internal/api/agents.go 'func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) {' 'func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) { _, _ = agents.ParseRegistry("")' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: the reload parses without the start's checks" \
+  internal/config/agentsfile.go 'reg, err = c.parseAgents(AgentsFileVar, string(raw))' 'reg, err = agents.ParseRegistry(string(raw))' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: the reload skips parseAgents and keeps a single parse" \
+  internal/config/agentsfile.go 'reg, err = c.parseAgents(AgentsFileVar, string(raw))' 'reg, err = parseQuick(string(raw))' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: main stops listening for SIGHUP" \
+  cmd/vouchryx/main.go 'signal.Notify(hup, syscall.SIGHUP)' '_ = syscall.SIGHUP' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: main never reloads the agents" \
+  cmd/vouchryx/main.go 'if r, ok := cfg.ReloadAgents(); ok {' 'if r, ok := (config.AgentReload{}), false; ok {' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: ReloadAgents is gone" \
+  internal/config/agentsfile.go 'func (c Config) ReloadAgents() (AgentReload, bool) {' 'func (c Config) reloadAgentsGone() (AgentReload, bool) {' \
+  fail ./scripts/agents-have-one-reading.sh
+
+# The pattern must be alive: with the parse renamed there is nothing to judge.
+fault_all_multi "agents: the parse is renamed, so nothing is left to judge" \
+  "internal/config/agentsfile.go internal/agents/agents.go" 'ParseRegistry(' 'ParseTable(' \
+  fail ./scripts/agents-have-one-reading.sh
+
+# And it must not fire on a comment that names the call.
+fault "agents: a comment naming the parse beside the agent grant" \
+  internal/api/agents.go 'func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) {' 'func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) { // agents.ParseRegistry runs in internal/config only' \
+  pass ./scripts/agents-have-one-reading.sh
+
 # --- ./scripts/coverage-floor.sh -------------------------------------------
 # The coverage floor reads a report the toolchain wrote, so its cases plant
 # reports in a scratch directory instead of mutating a tracked file: one per

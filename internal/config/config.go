@@ -135,6 +135,10 @@ type Config struct {
 	// the file key and never used to sign (invariant 32). Read through
 	// PublishedKeys, which returns the set the file held at its last good read.
 	published *keySource
+	// agentsFile is VOUCHRYX_AGENTS_FILE, the file Agents was read from and is
+	// read again from (invariant 33); nil when the registry came from
+	// VOUCHRYX_AGENTS or nothing.
+	agentsFile *agentsFile
 }
 
 // KeyryxConfig is how a service with VOUCHRYX_SIGNER=keyryx reaches Keyryx.
@@ -288,29 +292,33 @@ func FromEnv() (Config, error) {
 		return c, err
 	}
 
-	// VOUCHRYX_AGENTS first, because whether VOUCHRYX_TRUSTED_ISSUERS is
-	// required depends on it (invariant 23).
-	if spec := os.Getenv("VOUCHRYX_AGENTS"); spec != "" {
-		reg, err := agents.ParseRegistry(spec)
-		if err != nil {
-			return c, fmt.Errorf("VOUCHRYX_AGENTS: %w", err)
-		}
-		c.Agents = reg
-	}
+	// The workload issuers before the agents, because an agent bound to one is
+	// checked against them; the agents before the trusted issuers, because
+	// whether VOUCHRYX_TRUSTED_ISSUERS is required depends on them (invariant 23).
 	workloads, err := loadTrusted("VOUCHRYX_WORKLOAD_ISSUERS", os.Getenv("VOUCHRYX_WORKLOAD_ISSUERS"))
 	if err != nil {
 		return c, err
 	}
 	c.Workloads = workloads
-	// An agent bound to a cluster nobody configured could never prove itself,
-	// and an operator who wrote that line believes it can: refused, naming the
-	// issuer, the way an empty trusted audience is (invariant 22).
-	for _, iss := range c.Agents.WorkloadIssuers() {
-		if _, ok := c.FindWorkloadIssuer(iss); !ok {
-			return c, fmt.Errorf(
-				"VOUCHRYX_AGENTS binds an agent to the workload issuer %s, which VOUCHRYX_WORKLOAD_ISSUERS "+
-					"does not configure, so that agent could never prove itself", iss)
+	spec, file := os.Getenv("VOUCHRYX_AGENTS"), os.Getenv(AgentsFileVar)
+	switch {
+	case spec != "" && file != "":
+		// Two sources for one list: whichever won, the operator who edited the
+		// other would believe an agent is enrolled that is not (invariant 33).
+		return c, fmt.Errorf("VOUCHRYX_AGENTS and %s are both set; the registry comes from one of them", AgentsFileVar)
+	case spec != "":
+		if c.Agents, err = c.parseAgents("VOUCHRYX_AGENTS", spec); err != nil {
+			return c, err
 		}
+	case file != "":
+		raw, err := readAgentsFile(file)
+		if err != nil {
+			return c, err
+		}
+		if c.Agents, err = c.parseAgents(AgentsFileVar, string(raw)); err != nil {
+			return c, err
+		}
+		c.agentsFile = &agentsFile{path: file, raw: raw}
 	}
 
 	trusted, err := loadTrusted("VOUCHRYX_TRUSTED_ISSUERS", os.Getenv("VOUCHRYX_TRUSTED_ISSUERS"))
@@ -325,7 +333,7 @@ func FromEnv() (Config, error) {
 	// healthy (invariant 8).
 	if len(trusted) == 0 && c.Agents == nil {
 		return c, errors.New(
-			"VOUCHRYX_TRUSTED_ISSUERS is required (unless VOUCHRYX_AGENTS enrols at least one agent): " +
+			"VOUCHRYX_TRUSTED_ISSUERS is required (unless VOUCHRYX_AGENTS or VOUCHRYX_AGENTS_FILE enrols at least one agent): " +
 				"without one this service would exchange tokens it has no way to verify")
 	}
 	c.Trusted = trusted

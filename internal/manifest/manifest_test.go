@@ -30,6 +30,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1079,4 +1081,158 @@ func TestThePublishedKeysFileIsReadByTheRealBinary(t *testing.T) {
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "VOUCHRYX_SIGNING_KEYS_PUBLISHED") {
 		t.Fatalf("the published key set with the keyryx signer: err %v, output %s; want exit 2 naming the variable", err, out)
 	}
+}
+
+// Invariant 33 in the built binary: an agent enrolled in VOUCHRYX_AGENTS_FILE
+// while the process runs gets its token after a SIGHUP, with the interval off so
+// nothing else could have read the file; the agent already enrolled is never
+// refused meanwhile; and a file that cannot be used, read on the next hang-up,
+// leaves both enrolled. The same process throughout: no restart, so no wait for
+// a new working key. Red with SIGHUP unsubscribed, where a hang-up ends the
+// process.
+func TestAnAgentIsEnrolledInTheRealBinaryWithoutARestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts processes")
+	}
+	_, r := load(t)
+	bin := filepath.Join(t.TempDir(), "vouchryx")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/vouchryx")
+	build.Dir = r
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building: %v\n%s", err, out)
+	}
+	const triage, triageKey = "agent://acme.example/agents/triage", "manifest-triage-key-0123456789"
+	const scanner, scannerKey = "agent://acme.example/agents/scanner", "manifest-scanner-key-0123456789"
+	line := func(id, key string) string {
+		sum := sha256.Sum256([]byte(key))
+		return id + "|agents|default|sha256:" + hex.EncodeToString(sum[:]) + "\n"
+	}
+	dir := t.TempDir()
+	agentsPath := filepath.Join(dir, "agents")
+	replace := func(body string) {
+		tmp := filepath.Join(dir, ".agents.tmp")
+		if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, agentsPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(line(triage, triageKey))
+
+	full := workingEnvironment(t, r)
+	delete(full, "VOUCHRYX_TRUSTED_ISSUERS")
+	full["VOUCHRYX_AGENTS_FILE"] = agentsPath
+	full["VOUCHRYX_JWKS_RELOAD_SECONDS"] = "0"
+	env := []string{}
+	for k, v := range full {
+		env = append(env, k+"="+v)
+	}
+	addr, issuer := full["VOUCHRYX_ADDR"], full["VOUCHRYX_ISSUER"]
+	logs := &lockedLog{}
+	cmd := exec.Command(bin)
+	cmd.Env = env
+	cmd.Stderr = logs
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	defer func() { _ = cmd.Process.Kill(); <-exited }()
+	if !waitFor(addr, 10*time.Second) {
+		t.Fatalf("the service never listened on %s:\n%s", addr, logs.String())
+	}
+
+	holder, err := demo.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	issue := func(id, key string) int {
+		n++
+		proof, err := demo.Proof(holder, "POST", issuer+"/v1/token", fmt.Sprintf("enrol-%d-%d", n, time.Now().UnixNano()), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequest("POST", "http://"+addr+"/v1/token", strings.NewReader("grant_type=client_credentials"))
+		req.Header.Set("content-type", "application/x-www-form-urlencoded")
+		req.Header.Set("DPoP", proof)
+		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(key))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0 // the process is gone
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	hangUp := func() {
+		if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatalf("sending SIGHUP: %v", err)
+		}
+	}
+
+	if got := issue(triage, triageKey); got != http.StatusOK {
+		t.Fatalf("the agent enrolled at start got %d", got)
+	}
+	if got := issue(scanner, scannerKey); got != http.StatusUnauthorized {
+		t.Fatalf("control: the scanner got %d before it was enrolled", got)
+	}
+
+	replace(line(triage, triageKey) + line(scanner, scannerKey))
+	hangUp()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if got := issue(triage, triageKey); got != http.StatusOK {
+			t.Fatalf("the agent enrolled before got %d while the file was read again:\n%s", got, logs.String())
+		}
+		if issue(scanner, scannerKey) == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the scanner was never enrolled after the hang-up:\n%s", logs.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	replace(line(triage, triageKey) + "agent://acme.example/agents/broken|agents|default|sha256:short\n")
+	hangUp()
+	deadline = time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "was not reloaded, the agents already enrolled stay enrolled") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the broken file was never reported:\n%s", logs.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := issue(scanner, scannerKey); got != http.StatusOK {
+		t.Fatalf("a broken file dropped an enrolled agent: the scanner got %d", got)
+	}
+	if got := issue(triage, triageKey); got != http.StatusOK {
+		t.Fatalf("a broken file dropped an enrolled agent: the triage agent got %d", got)
+	}
+	select {
+	case err := <-exited:
+		t.Fatalf("the process ended during the test (%v), so this was not one process:\n%s", err, logs.String())
+	default:
+	}
+	if strings.Contains(logs.String(), triageKey) || strings.Contains(logs.String(), scannerKey) {
+		t.Fatalf("an enrolment key reached the log:\n%s", logs.String())
+	}
+}
+
+// lockedLog is a process's stderr read while the process still writes it.
+type lockedLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

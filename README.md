@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-478-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-514-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -185,8 +185,8 @@ gh attestation verify oci://ghcr.io/taipanbox/vouchryx:v0.9.0 -R TAIPANBOX/vouch
 ## Configuration
 
 Three values are required: `VOUCHRYX_ISSUER`, `VOUCHRYX_SIGNING_KEY` and
-`VOUCHRYX_TRUSTED_ISSUERS`, the last one unless `VOUCHRYX_AGENTS` enrols at
-least one agent (a service for agents alone has no human identity provider to
+`VOUCHRYX_TRUSTED_ISSUERS`, the last one unless `VOUCHRYX_AGENTS` or
+`VOUCHRYX_AGENTS_FILE` enrols at least one agent (a service for agents alone has no human identity provider to
 trust). A missing or malformed one aborts the start. Every
 other value is optional and is listed below with its default. The Cross App
 Access grant is closed unless `VOUCHRYX_CLIENTS` is set, and while
@@ -229,9 +229,10 @@ VOUCHRYX_SIGNING_KEYS_PUBLISHED  file mode only: a JWK Set file of public keys
                           publishes nothing. Not writable by group or others.
                           Read again while this runs; refused with keyryx
 VOUCHRYX_JWKS_RELOAD_SECONDS  how often the key set files of the trusted and
-                          the workload issuers, and the published signing keys,
-                          are read again, default 30; 0 reads them at start only
-                          (CLAUDE.md invariant 29)
+                          the workload issuers, the published signing keys and
+                          the agents file are read again, default 30; 0 reads
+                          them at start and on SIGHUP only (CLAUDE.md invariants
+                          29 and 33). SIGHUP reads every one of them at once
 VOUCHRYX_TTL_SECONDS      default 300, capped at 3600
 VOUCHRYX_EVENTS_PATH      agent-event NDJSON; unset means nothing is recorded
 VOUCHRYX_REVOCATIONS_PATH revocations kept on disk across a restart; unset,
@@ -256,9 +257,17 @@ VOUCHRYX_AGENTS           agents issued their own credential, one per line:
                           of an enrolment key) or
                           `agent://td/path|unit|org|workload:<issuer>#<subject>`;
                           unset closes the client_credentials grant
+VOUCHRYX_AGENTS_FILE      the same table in a file, read again while this runs
+                          (every VOUCHRYX_JWKS_RELOAD_SECONDS and on SIGHUP), so
+                          enrolling an agent needs no restart (CLAUDE.md
+                          invariant 33). Not with VOUCHRYX_AGENTS. A regular file
+                          of at most 1 MiB that neither group nor others can
+                          write; a file that cannot be used keeps the agents
+                          already enrolled and is logged once
 VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path` per cluster whose projected
                           service-account tokens prove which agent is asking;
-                          required for every issuer VOUCHRYX_AGENTS binds to
+                          required for every issuer VOUCHRYX_AGENTS or the
+                          agents file binds to
 ```
 
 A missing or malformed value **aborts the process** and names the variable. A
@@ -523,6 +532,28 @@ delegation; an identity provider's token never does.
 echo "sha256:$(printf %s "$ENROLMENT_KEY" | sha256sum | cut -d' ' -f1)"
 ```
 
+**Enrolling an agent needs no restart** when the table is in
+`VOUCHRYX_AGENTS_FILE` (CLAUDE.md invariant 33). Write the new table beside the
+file, rename it over the file, and send the process a hang-up, or wait for the
+next `VOUCHRYX_JWKS_RELOAD_SECONDS` tick:
+
+```bash
+cp agents agents.next && echo "agent://acme/scanner|agents|default|sha256:..." >> agents.next
+chmod 600 agents.next && mv agents.next agents
+docker kill -s HUP vouchryx   # or: kill -HUP <pid>
+```
+
+The log says `the enrolled agents changed in <file>, now N agent(s)`, or that
+the file was not reloaded and why, in which case the agents already enrolled
+stay enrolled. The agents already enrolled are never refused while the list is
+replaced. A restart is what this avoids: in keyryx mode a new process asks for
+a new working key, and Keyryx starts it `KEYRYX_PUBLISH_AHEAD` later (2 minutes
+in stack-single's compose), so no agent got a token for 2 min 10 s when enrolling
+took a restart (home lab, 2026-12-05). Removing a line removes the agent; a
+token it already holds lives out its five minutes unless it is banned. An empty
+file is refused, so the last agent is stopped with a ban rather than by emptying
+the file.
+
 **Stopping an agent is one call**, and so is letting it back:
 
 ```bash
@@ -632,8 +663,21 @@ line, both written every time.
 
 ## Testing
 
-367 tests. Tier T3: these are authorization decisions where a wrong answer is
+386 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
+
+**The agents file (invariant 33) was planted with 19 faults, one at a time: 18
+were caught by a named test.** The registry's swap made a no-op and its nil
+guard dropped, the file's mode, size and regular-file-before-open checks
+dropped, the workload-issuer check dropped at start and skipped on the reload,
+a failure reported on every pass, a recovery never reported, an unchanged file
+reported as changed, the bytes taken never remembered, both variables accepted
+together, the file not remembered at start, the hang-up ignored by the watch
+loop, SIGHUP not subscribed (the built binary then ends on a hang-up), the
+watch pass skipping the agents, the interval not wired, and the agents file not
+counted as a watched file (an agents-only service then watched nothing). The
+survivor is the regular-file check made after the open: the check before the
+open refuses a directory or a FIFO first, the same survivor as invariant 32's.
 
 **The published signing keys (invariant 32) were planted with 24 faults, one at
 a time: 23 were caught by a named test.** Every check of the file's reading
@@ -782,6 +826,34 @@ How this version works, and where each claim was run.
   the working key's current and next keys, and this service serves that set as
   it gets it; the overlap is Keyryx's to keep, and the tests here run against a
   fake custody (`internal/keyryxtest`).
+- **A restart in keyryx mode pauses issuance for the publish-ahead time.** The
+  working key lives in this process's memory only, so a new process asks Keyryx
+  for a new one while the previous one is still valid, and Keyryx starts it
+  `KEYRYX_PUBLISH_AHEAD` later; until then every token request answers 503
+  `no_certified_signing_key` and `/healthz` says so. The key is not kept on
+  disk across a restart, by the owner's decision of 2026-12-05: a private key
+  written anywhere serialisable is on CLAUDE.md's "never without a
+  conversation" list. Enrolling an agent no longer restarts the process
+  (invariant 33), which removes the restart this was measured on; a restart for
+  an upgrade still pauses. How long, read from the code of this service,
+  agent-stack-go's keyclient and keyryx, with stack-single's settings
+  (publish-ahead 2 minutes, overlap 10 minutes):
+  - **certified at the first ask: publish-ahead plus one poll, at most 2 min
+    10 s.** Measured in the home lab on 2026-12-05: 2 min 10 s.
+  - **refused once: at most 7 min 10 s.** keyclient waits 5 minutes after any
+    failed certification before it asks again (a constant in agent-stack-go,
+    not a setting here), then the publish-ahead and one poll follow. The second
+    restart in the home lab on 2026-12-05 paused for 6 min 47 s, which fits this
+    within the probe's step and does not fit the first case.
+  - **at keyryx's bound: at most 17 min 10 s.** Keyryx keeps at most four live
+    keys per name, and every restart leaves the old process's key live for its
+    72 hours plus the overlap, with nobody holding it. At the bound a new key
+    is refused (`409 too_many_live_keys`) until the second-oldest live key of
+    this service has signed for the overlap. After two restarts a few seconds
+    apart that is up to 12 minutes, the asks fall at 0, 5, 10 and 15 minutes,
+    and the publish-ahead and one poll follow.
+  Which case happened is in the log: every refused ask is a
+  `vouchryx: signer:` line naming the route and the status.
 - **The working key is renewed at half its life.** For the 72-hour statement
   that is every 36 hours. The wave-2 decision names a daily renewal; keyclient
   renews at half the statement's life, and a 48-hour statement would give a
