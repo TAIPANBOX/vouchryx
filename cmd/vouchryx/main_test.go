@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,7 +195,7 @@ func TestAConfiguredServiceServesItsKeyOnTheConfiguredAddressWithBoundedTimeouts
 	// An operator reads which build and which issuer from the first lines.
 	for _, want := range []string{"version dev", "issuing as " + ourIss, "trusting 1 issuer(s)",
 		"VOUCHRYX_REVOCATIONS_PATH is unset", "VOUCHRYX_EVENTS_PATH is unset",
-		"VOUCHRYX_CLIENTS is unset", "VOUCHRYX_AGENTS is unset", "re-reading 1 key set file(s) every 30s"} {
+		"VOUCHRYX_CLIENTS is unset", "VOUCHRYX_AGENTS is unset", "re-reading 1 watched file(s) every 30s and on SIGHUP"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("the startup log does not say %q:\n%s", want, logs)
 		}
@@ -336,7 +337,7 @@ func TestTheStartupLogSaysWhichOptionalGrantsAreOpen(t *testing.T) {
 	for _, want := range []string{
 		"Cross App Access is open: 1 resource(s) configured, DPoP required: false",
 		"the client_credentials grant is open: 1 agent(s) enrolled, 1 workload issuer(s)",
-		"VOUCHRYX_JWKS_RELOAD_SECONDS is 0, so 2 key set file(s) are read at start and never again",
+		"VOUCHRYX_JWKS_RELOAD_SECONDS is 0, so 2 watched file(s) are read at start and again only on SIGHUP",
 	} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("the startup log does not say %q:\n%s", want, logs)
@@ -383,8 +384,9 @@ func TestEachReloadPassSaysWhatChangedFailedAndRecovered(t *testing.T) {
 // With nothing to re-read, nothing is watched and nothing is said about it.
 func TestWithNoKeySetFilesNothingIsWatched(t *testing.T) {
 	logs := captureLog(t)
-	watchKeySets(config.Config{KeyReload: time.Second})
-	if strings.Contains(logs.String(), "key set file") {
+	stop := watchFiles(config.Config{KeyReload: time.Second}, make(chan os.Signal))
+	defer stop()
+	if strings.Contains(logs.String(), "key set file") || strings.Contains(logs.String(), "re-reading") {
 		t.Fatalf("a config with no key set files started a watcher:\n%s", logs)
 	}
 }
@@ -473,5 +475,125 @@ func TestABindTheNetworkCanReachIsSaidAndLoopbackIsNot(t *testing.T) {
 		if (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("bindWarning(%q) = %q, want one containing %q", addr, got, want)
 		}
+	}
+}
+
+// agentsFileEnv is fileModeEnv with the agent registry in a file the running
+// service reads again (invariant 33). It returns the file.
+func agentsFileEnv(t *testing.T, body string) string {
+	t.Helper()
+	fileModeEnv(t)
+	path := filepath.Join(t.TempDir(), "agents")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VOUCHRYX_AGENTS_FILE", path)
+	return path
+}
+
+func agentLine(id, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return id + "|agents|default|sha256:" + hex.EncodeToString(sum[:]) + "\n"
+}
+
+const (
+	triageAgent  = "agent://acme.example/agents/triage"
+	scannerAgent = "agent://acme.example/agents/scanner"
+)
+
+// Invariant 33 from main's side: each pass reads the agents file again and says
+// what changed, what failed and what recovered, and never an enrolment key.
+func TestEachReloadPassSaysWhatHappenedToTheAgentsFile(t *testing.T) {
+	path := agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
+	logs := captureLog(t)
+	cfg, err := config.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := agentLine(triageAgent, "triage-key-0123456789") + agentLine(scannerAgent, "scanner-key-0123456789")
+	if err := os.WriteFile(path, []byte(both), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logReloads(cfg)
+	if !strings.Contains(logs.String(), "the enrolled agents changed in "+path+", now 2 agent(s)") {
+		t.Fatalf("a changed agents file was not reported:\n%s", logs)
+	}
+	if err := os.WriteFile(path, []byte("agent://acme.example/agents/triage|agents|default|sha256:short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logReloads(cfg)
+	if !strings.Contains(logs.String(), "was not reloaded, the agents already enrolled stay enrolled") {
+		t.Fatalf("a broken agents file was not reported:\n%s", logs)
+	}
+	if err := os.WriteFile(path, []byte(both), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logReloads(cfg)
+	if !strings.Contains(logs.String(), "the agents file "+path+" is usable again") {
+		t.Fatalf("a recovery was not reported:\n%s", logs)
+	}
+	if strings.Contains(logs.String(), "scanner-key-0123456789") || strings.Contains(logs.String(), "triage-key-0123456789") {
+		t.Fatalf("an enrolment key reached the log:\n%s", logs)
+	}
+}
+
+// A hang-up reads every file again at once, even with the interval off: an
+// operator who enrolled an agent does not wait for a tick, and does not restart.
+func TestAHangUpReadsTheAgentsFileAtOnceEvenWithTheIntervalOff(t *testing.T) {
+	path := agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
+	t.Setenv("VOUCHRYX_JWKS_RELOAD_SECONDS", "0")
+	logs := captureLog(t)
+	cfg, err := config.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hup := make(chan os.Signal, 1)
+	stop := watchFiles(cfg, hup)
+	defer stop()
+	if err := os.WriteFile(path, []byte(agentLine(triageAgent, "triage-key-0123456789")+agentLine(scannerAgent, "scanner-key-0123456789")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Agents.AuthenticateSecret(scannerAgent, "scanner-key-0123456789"); ok {
+		t.Fatal("control: the scanner was enrolled before the hang-up")
+	}
+	hup <- syscall.SIGHUP
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, ok := cfg.Agents.AuthenticateSecret(scannerAgent, "scanner-key-0123456789"); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the hang-up did not read the agents file again:\n%s", logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "SIGHUP") {
+		t.Fatalf("the startup log does not say a hang-up reads the files again:\n%s", logs)
+	}
+}
+
+// The interval reads the agents file too, without a hang-up.
+func TestTheIntervalReadsTheAgentsFileAgain(t *testing.T) {
+	path := agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
+	t.Setenv("VOUCHRYX_JWKS_RELOAD_SECONDS", "1")
+	captureLog(t)
+	cfg, err := config.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := watchFiles(cfg, make(chan os.Signal))
+	defer stop()
+	if err := os.WriteFile(path, []byte(agentLine(triageAgent, "triage-key-0123456789")+agentLine(scannerAgent, "scanner-key-0123456789")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, ok := cfg.Agents.AuthenticateSecret(scannerAgent, "scanner-key-0123456789"); ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the interval did not read the agents file again")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

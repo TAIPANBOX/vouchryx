@@ -1001,6 +1001,73 @@ not a convenience.
     red first as a build failure. Mutants in README "Testing". Scenarios:
     `features/signing.feature`)*
 
+33. **An agent is enrolled and removed without a restart, and a list this
+    service cannot read in full never replaces the one it holds.** `@claude
+    2026-12-05`: the design is this repository's, open to reversal, made on the
+    owner's approval (relayed by the supervising session) to close the gap
+    measured in the home lab that day: enrolling an agent meant editing
+    `VOUCHRYX_AGENTS` and recreating the container, and in keyryx mode the new
+    process asks Keyryx for a new working key while the old one is still valid,
+    so Keyryx starts it `KEYRYX_PUBLISH_AHEAD` later (2 minutes in
+    stack-single's compose) and no agent of the stack got a token for 2 min 10 s
+    (11:25:45 to 11:27:55 London), twice.
+
+    `VOUCHRYX_AGENTS_FILE` names a file holding the same table as
+    `VOUCHRYX_AGENTS` (both set refuses the start). It is read again every
+    `VOUCHRYX_JWKS_RELOAD_SECONDS` and at once on SIGHUP, which every watched
+    file now honours (with the interval at `0`, SIGHUP is the only reread). A
+    reread goes through the one reading the start uses (`config.parseAgents`:
+    every line parses, no duplicate agent or workload, at least one agent, every
+    workload issuer configured) plus the file's own checks (a regular file,
+    refused before it is opened so a FIFO cannot block, at most 1 MiB, not
+    writable by its group or others, because whoever can write it enrols an
+    agent). A file that fails any of them, or is gone, leaves the enrolled list
+    in force; the failure is logged once while it lasts and the recovery once,
+    with a count and never an identity's key. A usable file REPLACES the list,
+    so removing a line removes the agent; a token it already holds lives out its
+    five minutes unless it is banned (invariant 25). The swap is
+    `agents.Registry.Replace`: one atomic pointer to an immutable table, so every
+    copy of the by-value `config.Config` sees the new list and a request reads
+    one whole list. An empty file is refused like a malformed one, because a
+    writer that truncated it first looks the same; the last agent is stopped
+    with a ban. Replace the file by rename.
+
+    A restart in keyryx mode still pauses issuance for the publish-ahead time:
+    the working key lives in memory only (keyclient, and "Any path that reads a
+    private key into something serialisable" above), so this invariant removes
+    the restart from enrolment rather than making a restart seamless (README
+    Limits).
+    *(gate: `scripts/agents-have-one-reading.sh`, which discovers every non-test
+    Go file and requires `agents.ParseRegistry` nowhere outside internal/config
+    and internal/agents, exactly once inside internal/config (parseAgents),
+    `ReloadAgents` to go through parseAgents, and cmd/vouchryx to call
+    `ReloadAgents` and subscribe SIGHUP; eight cases in `gates-have-teeth.sh`.
+    Tests: `TestReplacingTheTableIsSeenByEveryHolderOfTheRegistry`,
+    `TestReplacingTheTableCarriesTheWorkloadBindings`,
+    `TestReplaceOnANilRegistryOrWithNilChangesNothing`,
+    `TestReplacingWhileAuthenticatingRacesNothing` (`internal/agents`);
+    `TestAnAgentsFileIsReadAtStart`,
+    `TestTheAgentsFileAndTheVariableTogetherRefuseToStart`,
+    `TestAnAgentsFileThatCannotBeUsedRefusesToStart`,
+    `TestAnAgentsFileThatIsAFIFOIsRefusedWithoutBlocking`,
+    `TestAnAgentAddedToTheFileIsEnrolledAfterAReload`,
+    `TestAnAgentRemovedFromTheFileIsNotEnrolledAfterAReload`,
+    `TestAnUnchangedAgentsFileReportsNothing`,
+    `TestAnAgentsFileThatCannotBeUsedLeavesTheEnrolledAgentsInForce`,
+    `TestAFileRestoredToWhatWasHeldIsARecoveryAndNotAChange`,
+    `TestWithTheVariableOrNothingThereIsNoAgentsFileToReload` (`internal/config`);
+    `TestAnAgentEnrolledWhileRunningGetsATokenAndTheOthersNeverWait`
+    (`internal/api`, two hundred requests of an enrolled agent across the swap,
+    none refused); `TestEachReloadPassSaysWhatHappenedToTheAgentsFile`,
+    `TestAHangUpReadsTheAgentsFileAtOnceEvenWithTheIntervalOff`,
+    `TestTheIntervalReadsTheAgentsFileAgain` (`cmd/vouchryx`);
+    `TestAnAgentIsEnrolledInTheRealBinaryWithoutARestart` (`internal/manifest`,
+    the built binary, a real SIGHUP, red with SIGHUP unsubscribed, where a
+    hang-up ends the process); the config, agents and main tests red first as a
+    build failure, the api and binary ones shown red by the mutants that break
+    what they hold. Mutants in README "Testing". Scenarios:
+    `features/agent-credentials.feature`)*
+
 ## Distribution
 
 Published as a container image, `ghcr.io/taipanbox/vouchryx`, built by

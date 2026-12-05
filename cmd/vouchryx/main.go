@@ -28,6 +28,7 @@
 //	VOUCHRYX_XAA_REQUIRE_DPOP "true" or "false" (default), optional
 //	VOUCHRYX_ALLOWED_AUDIENCES audiences a token may be issued for, optional
 //	VOUCHRYX_AGENTS           agents issued their own credential, optional; unset closes client_credentials
+//	VOUCHRYX_AGENTS_FILE      the same table in a file, read again every VOUCHRYX_JWKS_RELOAD_SECONDS and on SIGHUP; not with VOUCHRYX_AGENTS
 //	VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path` per cluster whose service-account tokens prove an agent
 package main
 
@@ -38,6 +39,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
@@ -139,12 +142,21 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 	if cfg.Agents != nil {
 		log.Printf("vouchryx: the client_credentials grant is open: %d agent(s) enrolled, %d workload issuer(s)",
 			cfg.Agents.Len(), cfg.WorkloadCount())
+		if p := cfg.AgentsPath(); p != "" {
+			log.Printf("vouchryx: the enrolled agents are read from %s, and read again without a restart", p)
+		}
 	} else {
 		log.Printf("vouchryx: VOUCHRYX_AGENTS is unset, so the client_credentials grant " +
 			"answers unauthorized_client to every call")
 	}
 
-	watchKeySets(cfg)
+	// A hang-up reads every watched file again at once (invariant 33), so an
+	// operator who enrolled an agent neither waits for a tick nor restarts this:
+	// a restart in keyryx mode issues no token until the new working key starts.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	stopWatch := watchFiles(cfg, hup)
+	defer stopWatch()
 
 	if warn := bindWarning(cfg.Addr); warn != "" {
 		log.Printf("vouchryx: %s", warn)
@@ -171,36 +183,58 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 	return 0
 }
 
-// watchKeySets reads the key set files of the trusted and workload issuers
-// again every cfg.KeyReload, for the life of the process (invariant 29). A
-// provider rotates its signing key while this runs, and the file a refresh job
-// replaces is the only way the new key reaches it: nothing here fetches from the
-// provider, so the service still calls out to nothing.
-func watchKeySets(cfg config.Config) {
+// watchFiles reads the files this service reads again for the life of the
+// process: the key set files of the trusted and workload issuers and of the
+// published keys every cfg.KeyReload (invariant 29), and the agents file
+// (invariant 33), and all of them at once on every value hup delivers. A
+// provider rotates its signing key while this runs, and an operator enrols an
+// agent while it runs; the file is the only way either reaches it, because
+// nothing here fetches from anywhere. It returns the function that stops it.
+func watchFiles(cfg config.Config, hup <-chan os.Signal) func() {
 	files := cfg.TrustedCount() + cfg.WorkloadCount()
 	if cfg.PublishedPath() != "" {
 		files++
 	}
-	switch {
-	case files == 0:
-		return
-	case cfg.KeyReload == 0:
-		log.Printf("vouchryx: VOUCHRYX_JWKS_RELOAD_SECONDS is 0, so %d key set file(s) are read at start and never again; "+
-			"a provider that rotates its signing key is refused until this restarts", files)
-		if cfg.PublishedPath() != "" {
-			log.Printf("vouchryx: and a change to %s is not published until this restarts", config.PublishedVar)
-		}
-		return
+	if cfg.AgentsPath() != "" {
+		files++
 	}
-	log.Printf("vouchryx: re-reading %d key set file(s) every %v", files, cfg.KeyReload)
-	go func() {
-		for range time.Tick(cfg.KeyReload) {
-			logReloads(cfg)
+	if files == 0 {
+		return func() {}
+	}
+	var tick <-chan time.Time
+	stopTick := func() {}
+	if cfg.KeyReload == 0 {
+		log.Printf("vouchryx: VOUCHRYX_JWKS_RELOAD_SECONDS is 0, so %d watched file(s) are read at start and again only on SIGHUP; "+
+			"a provider that rotates its signing key is refused until then", files)
+		if cfg.PublishedPath() != "" {
+			log.Printf("vouchryx: and a change to %s is not published until then", config.PublishedVar)
 		}
-	}()
+	} else {
+		log.Printf("vouchryx: re-reading %d watched file(s) every %v and on SIGHUP", files, cfg.KeyReload)
+		t := time.NewTicker(cfg.KeyReload)
+		tick, stopTick = t.C, t.Stop
+	}
+	done := make(chan struct{})
+	go loopReloads(cfg, tick, hup, done)
+	return func() { stopTick(); close(done) }
 }
 
-// logReloads is one pass of the watcher: every key set file read again, and
+// loopReloads runs a pass on every tick and every hang-up until done closes. A
+// nil tick never fires, which is what VOUCHRYX_JWKS_RELOAD_SECONDS=0 means.
+func loopReloads(cfg config.Config, tick <-chan time.Time, hup <-chan os.Signal, done <-chan struct{}) {
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick:
+			logReloads(cfg)
+		case <-hup:
+			logReloads(cfg)
+		}
+	}
+}
+
+// logReloads is one pass of the watcher: every watched file read again, and
 // what changed, failed or recovered said once.
 func logReloads(cfg config.Config) {
 	for _, r := range cfg.ReloadKeys() {
@@ -211,6 +245,16 @@ func logReloads(cfg config.Config) {
 			log.Printf("vouchryx: %s: the key set of %s changed in %s, now holding kids %v", r.Name, r.Iss, r.Path, r.Kids)
 		case r.Recovered:
 			log.Printf("vouchryx: %s: the key set file of %s at %s is usable again", r.Name, r.Iss, r.Path)
+		}
+	}
+	if r, ok := cfg.ReloadAgents(); ok {
+		switch {
+		case r.Err != nil:
+			log.Printf("vouchryx: %s was not reloaded, the agents already enrolled stay enrolled: %v", config.AgentsFileVar, r.Err)
+		case r.Changed:
+			log.Printf("vouchryx: %s: the enrolled agents changed in %s, now %d agent(s)", config.AgentsFileVar, r.Path, r.Agents)
+		case r.Recovered:
+			log.Printf("vouchryx: %s: the agents file %s is usable again", config.AgentsFileVar, r.Path)
 		}
 	}
 }

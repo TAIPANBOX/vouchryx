@@ -247,3 +247,45 @@ Feature: An agent's own credential, and stopping an agent with one action
     Given the binary started with a bare key and a key scoped to ban people
     When the scoped key bans an agent, bans a person, and lifts that person
     Then the agent and the lift are refused, the person is banned, the bare key lifts, and a malformed scope stops the start without the key in the message
+
+  # @test:TestAnAgentEnrolledWhileRunningGetsATokenAndTheOthersNeverWait
+  Scenario: Enrolling an agent does not interrupt the agents already enrolled
+    Given an agent already enrolled asking for its token over and over
+    When a new agent is added to the enrolled list while the service runs
+    Then the new agent gets its token, and the agent already enrolled is never refused meanwhile
+
+  # @test:TestAnAgentIsEnrolledInTheRealBinaryWithoutARestart
+  Scenario: An agent is enrolled in the running binary without a restart
+    Given the built binary reading its agents from a file, with the periodic reread off
+    When a new agent is added to the file and the process is sent a hang-up
+    Then the same process issues the new agent its token, and a broken file read on the next hang-up leaves both agents enrolled
+
+  # @test:TestAnAgentAddedToTheFileIsEnrolledAfterAReload
+  Scenario: An agent added to the agents file is enrolled on the next reread
+    Given a service whose agents file enrols one agent
+    When a second agent is added to the file and the file is read again
+    Then both agents are enrolled, and the next reread of the same file says nothing
+
+  # @test:TestAnAgentRemovedFromTheFileIsNotEnrolledAfterAReload
+  Scenario: An agent removed from the agents file is no longer enrolled
+    Given a service whose agents file enrols two agents
+    When one line is removed and the file is read again
+    Then the removed agent is no longer enrolled, because a reread replaces the list instead of adding to it
+
+  # @test:TestAnAgentsFileThatCannotBeUsedLeavesTheEnrolledAgentsInForce
+  Scenario: A malformed agents file is refused and the enrolled list stays
+    Given a running service with an enrolled agent
+    When its agents file becomes malformed, empty, duplicated, writable by others, too large, gone, or binds an agent to an unconfigured cluster
+    Then the file is refused, the enrolled agent stays enrolled, the failure is said once, and the fixed file is taken and said once
+
+  # @test:TestAnAgentsFileThatCannotBeUsedRefusesToStart
+  Scenario: An agents file the service cannot use stops the start
+    Given an agents file that is malformed, empty, missing, writable by its group or others, a directory, too large, or binds an agent to an unconfigured cluster
+    When the configuration is read
+    Then the start is refused, naming the variable and never an enrolment key
+
+  # @test:TestTheAgentsFileAndTheVariableTogetherRefuseToStart
+  Scenario: The agent list comes from one place
+    Given both the agents variable and the agents file are set
+    When the configuration is read
+    Then the start is refused, naming both

@@ -46,6 +46,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
@@ -92,9 +93,41 @@ func (a Agent) AuthSource() string {
 
 // Registry is the parsed VOUCHRYX_AGENTS table. A nil *Registry (the variable
 // unset) authenticates nobody, which is what closes the grant.
+//
+// The table a registry answers from can be replaced whole while it serves
+// (Replace, invariant 33): every holder of the same *Registry, including the
+// copies a by-value config.Config hands out, reads the replacement at once.
 type Registry struct {
+	t atomic.Pointer[table]
+}
+
+// table is one parsed list. It is never changed after it is built: a reload
+// builds a new one and swaps the pointer, so a request reads one whole list.
+type table struct {
 	byID       map[string]Agent
 	byWorkload map[[2]string]string
+}
+
+// load is the table in force, or nil for a nil registry.
+func (r *Registry) load() *table {
+	if r == nil {
+		return nil
+	}
+	return r.t.Load()
+}
+
+// Replace makes next's table the one this registry answers from, for every
+// holder of this registry. The list is replaced, never merged, so an agent
+// missing from next is no longer enrolled. A nil registry stays closed and a
+// nil next changes nothing: neither is a way to open or empty a grant, and
+// ParseRegistry never returns a registry with no agent.
+func (r *Registry) Replace(next *Registry) {
+	if r == nil || next == nil {
+		return
+	}
+	if nt := next.t.Load(); nt != nil {
+		r.t.Store(nt)
+	}
 }
 
 // ParseRegistry reads VOUCHRYX_AGENTS, one agent per line:
@@ -107,7 +140,7 @@ type Registry struct {
 // first is an agent an operator believes is enrolled one way while it is
 // enrolled another (invariant 16's discipline, malformed is not well-formed).
 func ParseRegistry(spec string) (*Registry, error) {
-	r := &Registry{byID: map[string]Agent{}, byWorkload: map[[2]string]string{}}
+	r := &table{byID: map[string]Agent{}, byWorkload: map[[2]string]string{}}
 	for _, line := range splitLines(spec) {
 		parts := strings.Split(line, "|")
 		if len(parts) != 4 {
@@ -163,7 +196,9 @@ func ParseRegistry(spec string) (*Registry, error) {
 	if len(r.byID) == 0 {
 		return nil, errors.New("VOUCHRYX_AGENTS names no agent")
 	}
-	return r, nil
+	reg := &Registry{}
+	reg.t.Store(r)
+	return reg, nil
 }
 
 // AuthenticateSecret checks an enrolment key: the SHA-256 of what was
@@ -171,10 +206,11 @@ func ParseRegistry(spec string) (*Registry, error) {
 // agent has no key and never authenticates this way. The presented secret is
 // never kept, logged or returned.
 func (r *Registry) AuthenticateSecret(id, secret string) (Agent, bool) {
-	if r == nil {
+	t := r.load()
+	if t == nil {
 		return Agent{}, false
 	}
-	a, ok := r.byID[id]
+	a, ok := t.byID[id]
 	sum := sha256.Sum256([]byte(secret))
 	if !ok || !a.hasDigest {
 		// The comparison still runs, against nothing that can match, so an
@@ -191,34 +227,37 @@ func (r *Registry) AuthenticateSecret(id, secret string) (Agent, bool) {
 
 // ForWorkload finds the agent a verified workload identity is bound to.
 func (r *Registry) ForWorkload(iss, sub string) (Agent, bool) {
-	if r == nil {
+	t := r.load()
+	if t == nil {
 		return Agent{}, false
 	}
-	id, ok := r.byWorkload[[2]string{iss, sub}]
+	id, ok := t.byWorkload[[2]string{iss, sub}]
 	if !ok {
 		return Agent{}, false
 	}
-	return r.byID[id], true
+	return t.byID[id], true
 }
 
 // Len is how many agents are registered.
 func (r *Registry) Len() int {
-	if r == nil {
+	t := r.load()
+	if t == nil {
 		return 0
 	}
-	return len(r.byID)
+	return len(t.byID)
 }
 
 // WorkloadIssuers lists the distinct issuers the registry binds an agent to,
 // sorted, so internal/config can refuse a binding to an issuer nobody
 // configured.
 func (r *Registry) WorkloadIssuers() []string {
-	if r == nil {
+	t := r.load()
+	if t == nil {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []string
-	for k := range r.byWorkload {
+	for k := range t.byWorkload {
 		if !seen[k[0]] {
 			seen[k[0]] = true
 			out = append(out, k[0])
