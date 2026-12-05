@@ -830,13 +830,30 @@ How this version works, and where each claim was run.
   working key lives in this process's memory only, so a new process asks Keyryx
   for a new one while the previous one is still valid, and Keyryx starts it
   `KEYRYX_PUBLISH_AHEAD` later; until then every token request answers 503
-  `no_certified_signing_key` and `/healthz` says so. Measured in the home lab on
-  2026-12-05: 2 min 10 s with stack-single's 2-minute publish-ahead. The key is
-  not kept on disk across a restart, because a private key written anywhere
-  serialisable is a decision this repository does not take alone (CLAUDE.md,
-  "What must never be added without a conversation"). Enrolling an agent no
-  longer restarts the process (invariant 33), which removes the restart this
-  was measured on; a restart for an upgrade still pauses.
+  `no_certified_signing_key` and `/healthz` says so. The key is not kept on
+  disk across a restart, by the owner's decision of 2026-12-05: a private key
+  written anywhere serialisable is on CLAUDE.md's "never without a
+  conversation" list. Enrolling an agent no longer restarts the process
+  (invariant 33), which removes the restart this was measured on; a restart for
+  an upgrade still pauses. How long, read from the code of this service,
+  agent-stack-go's keyclient and keyryx, with stack-single's settings
+  (publish-ahead 2 minutes, overlap 10 minutes):
+  - **certified at the first ask: publish-ahead plus one poll, at most 2 min
+    10 s.** Measured in the home lab on 2026-12-05: 2 min 10 s.
+  - **refused once: at most 7 min 10 s.** keyclient waits 5 minutes after any
+    failed certification before it asks again (a constant in agent-stack-go,
+    not a setting here), then the publish-ahead and one poll follow. The second
+    restart in the home lab on 2026-12-05 paused for 6 min 47 s, which fits this
+    within the probe's step and does not fit the first case.
+  - **at keyryx's bound: at most 17 min 10 s.** Keyryx keeps at most four live
+    keys per name, and every restart leaves the old process's key live for its
+    72 hours plus the overlap, with nobody holding it. At the bound a new key
+    is refused (`409 too_many_live_keys`) until the second-oldest live key of
+    this service has signed for the overlap. After two restarts a few seconds
+    apart that is up to 12 minutes, the asks fall at 0, 5, 10 and 15 minutes,
+    and the publish-ahead and one poll follow.
+  Which case happened is in the log: every refused ask is a
+  `vouchryx: signer:` line naming the route and the status.
 - **The working key is renewed at half its life.** For the 72-hour statement
   that is every 36 hours. The wave-2 decision names a daily renewal; keyclient
   renews at half the statement's life, and a 48-hour statement would give a
