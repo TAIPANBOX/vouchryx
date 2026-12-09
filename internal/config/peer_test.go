@@ -121,3 +121,24 @@ func TestAPeerIssuerSharingItsIssWithAnotherLineRefusesToStart(t *testing.T) {
 		})
 	}
 }
+
+func TestAPeerIssuerThatIsAlsoATrustedIssuerRefusesToStart(t *testing.T) {
+	// As a trusted issuer the same peer token would be an exchange's actor
+	// token, asked none of the peer rules and bound to no agent here.
+	env := peerEnv(t, peerIss+"|"+ourIssue+"|"+jwksFile(t, "forge-1")+"|peer")
+	env["VOUCHRYX_TRUSTED_ISSUERS"] += "\n" + peerIss + "|" + ourIssue + "|" + jwksFile(t, "forge-2")
+	withEnv(t, env, func() {
+		err := mustFail(t)
+		if !strings.Contains(err.Error(), peerIss) || !strings.Contains(err.Error(), "VOUCHRYX_TRUSTED_ISSUERS") {
+			t.Fatalf("the refusal names neither the issuer nor the other variable: %v", err)
+		}
+	})
+	// An ordinary workload issuer beside the same trusted issuer is untouched.
+	env = peerEnv(t, peerIss+"|"+ourIssue+"|"+jwksFile(t, "forge-1"))
+	env["VOUCHRYX_TRUSTED_ISSUERS"] += "\n" + peerIss + "|" + ourIssue + "|" + jwksFile(t, "forge-2")
+	withEnv(t, env, func() {
+		if _, err := FromEnv(); err != nil {
+			t.Fatalf("control: an ordinary workload line beside a trusted issuer was refused: %v", err)
+		}
+	})
+}

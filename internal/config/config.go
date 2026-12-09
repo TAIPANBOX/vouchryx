@@ -333,6 +333,17 @@ func FromEnv() (Config, error) {
 	if err != nil {
 		return c, err
 	}
+	// A peer is not also a trusted issuer (invariant 34): there its agent token
+	// would be an exchange's actor token, asked none of the peer rules and
+	// bound to no agent this registry names.
+	for _, w := range workloads {
+		for _, tr := range trusted {
+			if w.Peer && w.Iss == tr.Iss {
+				return c, fmt.Errorf("VOUCHRYX_WORKLOAD_ISSUERS marks %s a peer and VOUCHRYX_TRUSTED_ISSUERS trusts it too; "+
+					"a peer's tokens come in only through the peer rules", w.Iss)
+			}
+		}
+	}
 	// Required unless this service issues agents their own credential. A
 	// deployment of agents with no human identity provider has nobody to trust
 	// for the exchange grant; making it invent an issuer would make it

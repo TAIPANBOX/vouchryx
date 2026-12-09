@@ -47,20 +47,24 @@ const agentTokenMaxTTL = 5 * time.Minute
 //  3. from here a refusal is filed under the agent: a DPoP proof is REQUIRED,
 //     because an unbound credential is a password by another name; for a
 //     PEER's assertion (invariant 34) the proof's key must be the key the
-//     assertion is bound to, and only then is the assertion's jti spent, once
-//     per peer, so a presenter without the key can neither use a lifted
-//     assertion nor burn it for its holder;
+//     assertion is bound to, so a presenter without the key can neither use a
+//     lifted assertion nor burn it for its holder;
 //  4. a banned agent gets nothing (invariant 25), asked about every name the
 //     credential gives it (this site's id and, for a peer, the peer's own);
 //  5. the audience is one value from the allow-list (invariant 22's list and
 //     matcher), this service's own issuer when the request names none;
-//  6. the token is signed, the issue recorded, and no refresh token exists.
+//  6. a peer's jti is spent, once per peer, last before signing; the token is
+//     signed, the issue recorded, and no refresh token exists.
 func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) {
 	if s.Cfg.Agents == nil {
 		refuse(w, http.StatusBadRequest, "unauthorized_client", "agents_not_configured", nil)
 		return
 	}
-	cred, ok := s.authenticateAgent(w, r)
+	// One reading of the clock for the whole request: an assertion judged
+	// unexpired at one instant and remembered at a later one could be pruned
+	// from the replay cache the moment it was remembered (invariant 34).
+	now := s.now()
+	cred, ok := s.authenticateAgent(w, r, now)
 	if !ok {
 		return
 	}
@@ -71,7 +75,6 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		refuse(w, http.StatusBadRequest, code, reason, detail)
 	}
 
-	now := s.now()
 	proof := r.Header.Get("DPoP")
 	if proof == "" {
 		deny("invalid_grant", "dpop_required", nil)
@@ -93,14 +96,6 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		if thumb != cred.peer.JKT {
 			deny("invalid_grant", "peer_assertion_key_mismatch", map[string]any{
 				"presented": thumb, "bound": cred.peer.JKT, "assertion_iss": cred.peer.Issuer})
-			return
-		}
-		if err := s.PeerReplay.CheckAndRemember(cred.peer.Issuer, cred.peer.JTI, cred.peer.Expires, now); err != nil {
-			reason := "peer_assertion_replayed"
-			if errors.Is(err, xaa.ErrReplayCacheFull) {
-				reason = "peer_replay_cache_full"
-			}
-			deny("invalid_grant", reason, map[string]any{"assertion_iss": cred.peer.Issuer, "assertion_jti": cred.peer.JTI})
 			return
 		}
 	}
@@ -144,6 +139,19 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		"org":       agent.Org,
 		"auth_src":  agent.AuthSource(),
 	}
+	// A peer's jti is spent here, last before signing and only after its key
+	// matched: a refusal before this point (a ban, an audience off the list)
+	// leaves the holder its token, and a retry is never filed as a replay.
+	if cred.peer != nil {
+		if err := s.PeerReplay.CheckAndRemember(cred.peer.Issuer, cred.peer.JTI, cred.peer.Expires, now); err != nil {
+			reason := "peer_assertion_replayed"
+			if errors.Is(err, xaa.ErrReplayCacheFull) {
+				reason = "peer_replay_cache_full"
+			}
+			deny("invalid_grant", reason, map[string]any{"assertion_iss": cred.peer.Issuer, "assertion_jti": cred.peer.JTI})
+			return
+		}
+	}
 	signed, ok := s.signOrRefuse(w, "at+jwt", claims)
 	if !ok {
 		return
@@ -177,7 +185,7 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 // which of the agent's two ways in was wrong, or whether the agent exists, is
 // not the caller's to learn. The enrolment key is compared and dropped; it is
 // never logged, recorded or answered.
-func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (agentCredential, bool) {
+func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request, now time.Time) (agentCredential, bool) {
 	id, secret, basic := clientSecretBasic(r)
 	assertionType := r.PostForm.Get("client_assertion_type")
 	assertion := r.PostForm.Get("client_assertion")
@@ -208,7 +216,7 @@ func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (agen
 			}
 			return agents.WorkloadIssuer{Keys: wl.Keys, Audience: wl.Audience, Peer: wl.Peer}, true
 		}
-		wl, err := agents.VerifyWorkloadAssertion(assertion, find, s.now())
+		wl, err := agents.VerifyWorkloadAssertion(assertion, find, now)
 		if err != nil {
 			return fail("client_assertion_refused", map[string]any{"detail": err.Error()})
 		}

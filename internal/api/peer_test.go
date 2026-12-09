@@ -330,11 +330,53 @@ func TestWithNoPeerReplayCacheAPeerAssertionIsRefused(t *testing.T) {
 	p := newPeerStand(t, false)
 	p.srv.PeerReplay = nil
 	w, body := p.present(t, p.peerToken(t, "nocache-1", nil, nil), p.holder, "nocache-1")
-	if w.Code != http.StatusInternalServerError || body["access_token"] != nil {
+	if w.Code != http.StatusInternalServerError || body["error"] != "server_error" || body["access_token"] != nil {
 		t.Fatalf("a peer assertion with no replay cache to spend its jti in: %d %v", w.Code, body)
+	}
+	if !strings.Contains(p.logs.String(), "no_peer_replay_cache") {
+		t.Fatalf("the operator's log does not say why: %s", p.logs)
 	}
 	if w, _ := p.issue(t, ccReq{proof: p.proof(t, "nocache-2"), form: url.Values{
 		"client_assertion_type": {ClientAssertionJWTBearer}, "client_assertion": {p.workloadToken(t, nil)}}}); w.Code != http.StatusOK {
 		t.Fatalf("control: an ordinary workload token needs no cache and answered %d", w.Code)
+	}
+}
+
+// A refusal after the key matched spends nothing: the jti is spent last, just
+// before signing, so an honest agent that asked for the wrong audience (or met
+// a moment with no certified key) can ask again with the same token, and a
+// retry is never filed as a replay.
+func TestARefusedPeerExchangeDoesNotSpendTheToken(t *testing.T) {
+	p := newPeerStand(t, false)
+	tok := p.peerToken(t, "forge-jti-retry", nil, nil)
+	w, body := p.issue(t, ccReq{proof: p.proofForHTU(t, p.holder, "retry-1", ourIss+"/v1/token"), form: url.Values{
+		"client_assertion_type": {ClientAssertionJWTBearer}, "client_assertion": {tok}, "resource": {"https://evil.example"}}})
+	if w.Code != http.StatusBadRequest || body["error"] != "invalid_target" {
+		t.Fatalf("control: an audience off the list answered %d %v", w.Code, body)
+	}
+	if w, _ := p.present(t, tok, p.holder, "retry-2"); w.Code != http.StatusOK {
+		t.Fatalf("the same token after a refused audience answered %d: %s\nlog: %s", w.Code, w.Body, p.logs)
+	}
+	if w, _ := p.present(t, tok, p.holder, "retry-3"); w.Code != http.StatusBadRequest {
+		t.Fatalf("control: once issued, the token is spent, and it answered %d", w.Code)
+	}
+}
+
+// One request reads the clock once: a token checked as unexpired at one
+// instant and remembered at a later one would be pruned from the replay cache
+// the moment it was remembered, and could be presented again.
+func TestAPeerTokenIsJudgedAndRememberedAtOneInstant(t *testing.T) {
+	p := newPeerStand(t, false)
+	p.srv.Events = nil
+	base := p.now
+	ticks := int64(0)
+	p.srv.Now = func() time.Time { ticks++; return base.Add(time.Duration(ticks-1) * time.Second) }
+	// Each read of the clock moves it a second; the token ends three reads in.
+	tok := p.peerToken(t, "forge-jti-edge", map[string]any{"iat": base.Unix(), "exp": base.Add(3 * time.Second).Unix()}, nil)
+	if w, _ := p.present(t, tok, p.holder, "edge-1"); w.Code != http.StatusOK {
+		t.Fatalf("control: the first presentation answered %d: %s\nlog: %s", w.Code, w.Body, p.logs)
+	}
+	if w, body := p.present(t, tok, p.holder, "edge-2"); w.Code == http.StatusOK {
+		t.Fatalf("the same token was issued twice across the clock's edge: %v", body)
 	}
 }

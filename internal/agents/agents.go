@@ -330,7 +330,7 @@ var (
 	ErrPeerNotAnAgentToken = errors.New("agents: a peer's assertion is not an agent token (typ at+jwt)")
 	ErrPeerTooLongLived    = errors.New("agents: a peer's assertion outlives the five minute cap")
 	ErrPeerUnbound         = errors.New("agents: a peer's assertion names no cnf.jkt")
-	ErrPeerNoJTI           = errors.New("agents: a peer's assertion carries no jti")
+	ErrPeerNoJTI           = errors.New("agents: a peer's assertion carries no usable jti")
 )
 
 // PeerAssertionTyp is the header `typ` a peer's assertion must carry: the agent
@@ -387,8 +387,9 @@ type Workload struct {
 //
 // A PEER issuer's assertion (invariant 34) is another site's agent token and
 // is held to more, after everything above: the signed header's `typ` is
-// exactly `at+jwt`, it lives at most five minutes, it names a `cnf.jkt` and a
-// `jti`. The key and the jti go back to the grant in the Workload, which
+// exactly `at+jwt`, `client_id` is its `sub` and it has no `act`, it lives at
+// most five minutes, it names a `cnf.jkt`, and it carries a `jti` of at most
+// 256 printable characters. The key and the jti go back to the grant in the Workload, which
 // compares the first with the DPoP proof's key and spends the second once;
 // that half needs the request, which this function does not see.
 func VerifyWorkloadAssertion(assertion string, find FindIssuerFunc, now time.Time) (Workload, error) {
@@ -439,6 +440,16 @@ func peerRules(assertion string, claims map[string]any, iat, exp int64, w *Workl
 	if peekTyp(assertion) != PeerAssertionTyp {
 		return ErrPeerNotAnAgentToken
 	}
+	// The rest of an agent token's shape (invariant 24): an agent acting for
+	// nobody, so client_id is its sub and no act chain exists. Without this, a
+	// grant of the peer's that one day wrote at+jwt on a delegation would make
+	// that delegation an agent's credential here.
+	if cid, _ := claims["client_id"].(string); cid != w.Subject {
+		return ErrPeerNotAnAgentToken
+	}
+	if _, delegated := claims["act"]; delegated {
+		return ErrPeerNotAnAgentToken
+	}
 	if exp-iat > int64(MaxPeerAssertionLifetime/time.Second) {
 		return ErrPeerTooLongLived
 	}
@@ -448,11 +459,29 @@ func peerRules(assertion string, claims map[string]any, iat, exp int64, w *Workl
 		return ErrPeerUnbound
 	}
 	jti, _ := claims["jti"].(string)
-	if jti == "" {
+	if !usableJTI(jti) {
 		return ErrPeerNoJTI
 	}
 	w.Peer, w.JKT, w.JTI, w.Expires = true, jkt, jti, time.Unix(exp, 0)
 	return nil
+}
+
+// maxPeerJTI bounds a peer jti, which this service keeps in memory until the
+// token expires and writes to its log: a peer's own jti is 32 characters.
+const maxPeerJTI = 256
+
+// usableJTI is 1 to maxPeerJTI bytes of printable ASCII with no space, so a
+// jti cannot grow the replay cache without bound or break a log line.
+func usableJTI(jti string) bool {
+	if jti == "" || len(jti) > maxPeerJTI {
+		return false
+	}
+	for i := 0; i < len(jti); i++ {
+		if jti[i] < 0x21 || jti[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // peekTyp reads the header's `typ`, empty when it cannot be read.

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,6 +115,10 @@ func TestAPeerAgentTokenIsAcceptedAsABoundAssertion(t *testing.T) {
 	if w.Issuer != forgeIss || w.Subject != forgeAgent {
 		t.Fatalf("identity = %s#%s", w.Issuer, w.Subject)
 	}
+	// The longest jti allowed, 256 bytes, still passes.
+	if _, err := VerifyWorkloadAssertion(p.token(t, at, map[string]any{"jti": strings.Repeat("j", 256)}, nil), p.find(true), at); err != nil {
+		t.Fatalf("a 256-byte jti was refused: %v", err)
+	}
 	if !w.Peer || w.JKT != holderJKT || w.JTI != "peer-jti-1" || !w.Expires.Equal(at.Add(5*time.Minute)) {
 		t.Fatalf("the peer half of the answer = peer %v jkt %q jti %q expires %v", w.Peer, w.JKT, w.JTI, w.Expires)
 	}
@@ -144,6 +149,12 @@ func TestAPeerAssertionThatIsNotABoundShortLivedAgentTokenIsRefused(t *testing.T
 		"no jti":                         {over: map[string]any{"jti": nil}, want: ErrPeerNoJTI},
 		"an empty jti":                   {over: map[string]any{"jti": ""}, want: ErrPeerNoJTI},
 		"a jti that is not a string":     {over: map[string]any{"jti": 12}, want: ErrPeerNoJTI},
+		"a jti of 257 bytes":             {over: map[string]any{"jti": strings.Repeat("j", 257)}, want: ErrPeerNoJTI},
+		"a jti with a line break":        {over: map[string]any{"jti": "a\nvouchryx: forged log line"}, want: ErrPeerNoJTI},
+		"a jti with a space":             {over: map[string]any{"jti": "a b"}, want: ErrPeerNoJTI},
+		"a client_id naming another":     {over: map[string]any{"client_id": "agent://forge.example/agents/other"}, want: ErrPeerNotAnAgentToken},
+		"no client_id":                   {over: map[string]any{"client_id": nil}, want: ErrPeerNotAnAgentToken},
+		"an act chain, a delegation":     {over: map[string]any{"act": map[string]any{"sub": "agent://forge.example/agents/x"}}, want: ErrPeerNotAnAgentToken},
 	} {
 		_, err := VerifyWorkloadAssertion(p.token(t, at, c.over, c.hdr), p.find(true), at)
 		if !errors.Is(err, c.want) {
