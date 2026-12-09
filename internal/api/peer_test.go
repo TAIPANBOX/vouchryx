@@ -206,6 +206,13 @@ func TestAReplayedPeerAssertionIsRefused(t *testing.T) {
 	if !strings.Contains(p.logs.String(), "peer_assertion_replayed") {
 		t.Fatalf("the operator's log does not say why: %s", p.logs)
 	}
+	// A jti is unique per issuer (RFC 7519 4.1.7), so it is spent per peer, not
+	// per agent: the same jti on a token for another agent of the same peer is
+	// the same jti.
+	again := p.peerToken(t, "forge-jti-once", map[string]any{"sub": mirrorSrc, "client_id": mirrorSrc}, nil)
+	if w, _ := p.present(t, again, p.holder, "rp-2b"); w.Code != http.StatusBadRequest {
+		t.Fatalf("a spent jti on a token for another agent of the same peer answered %d", w.Code)
+	}
 	// One jti once, per peer: a fresh token from the same peer still works.
 	if w, _ := p.present(t, p.peerToken(t, "forge-jti-next", nil, nil), p.holder, "rp-3"); w.Code != http.StatusOK {
 		t.Fatalf("a fresh peer token after a replay answered %d", w.Code)
