@@ -94,7 +94,8 @@ type Server struct {
 	// follow: cmd/vouchryx wires it unconditionally in main, whether or not
 	// VOUCHRYX_CLIENTS is set, so tokenJWTBearer never has to guard against a
 	// nil one, and no lazy-init-on-first-use exists to race under -race.
-	Replay *xaa.ReplayCache
+	Replay     *xaa.ReplayCache
+	PeerReplay *xaa.ReplayCache
 	// Now is injected so every time-dependent behaviour is testable without
 	// sleeping. A test that has to sleep to prove an expiry is a test nobody
 	// runs.

@@ -324,14 +324,52 @@ var (
 	ErrTooLongLived     = errors.New("agents: the assertion outlives the one hour cap")
 )
 
-// FindIssuerFunc looks a workload issuer's key set and required audience up
-// by its iss. Handed in so this package stays free of internal/config.
-type FindIssuerFunc func(iss string) (keys delegation.Set, audience string, ok bool)
+// The refusals a PEER issuer's assertion meets on top of an ordinary one
+// (vouchryx invariant 34).
+var (
+	ErrPeerNotAnAgentToken = errors.New("agents: a peer's assertion is not an agent token (typ at+jwt)")
+	ErrPeerTooLongLived    = errors.New("agents: a peer's assertion outlives the five minute cap")
+	ErrPeerUnbound         = errors.New("agents: a peer's assertion names no cnf.jkt")
+	ErrPeerNoJTI           = errors.New("agents: a peer's assertion carries no usable jti")
+)
+
+// PeerAssertionTyp is the header `typ` a peer's assertion must carry: the agent
+// token another vouchryx issues its own agent (RFC 9068, vouchryx invariant 24).
+// Compared exactly, so a delegation token or an ID-JAG from the same site, or a
+// token whose typ was never set, is not an agent's credential here.
+const PeerAssertionTyp = "at+jwt"
+
+// MaxPeerAssertionLifetime bounds a peer assertion's exp - iat: the five
+// minutes a peer's own agent token lives (invariant 24). A longer one is not a
+// token a peer vouchryx issued its agent.
+const MaxPeerAssertionLifetime = 5 * time.Minute
+
+// WorkloadIssuer is what the verification needs to know about one configured
+// workload issuer. Peer marks another site's vouchryx (the `|peer` field of
+// VOUCHRYX_WORKLOAD_ISSUERS), whose assertion is held to the peer rules.
+type WorkloadIssuer struct {
+	Keys     delegation.Set
+	Audience string
+	Peer     bool
+}
+
+// FindIssuerFunc looks a workload issuer up by its iss. Handed in so this
+// package stays free of internal/config.
+type FindIssuerFunc func(iss string) (WorkloadIssuer, bool)
 
 // Workload is a verified workload identity: which cluster, which account.
+//
+// For a peer's assertion it also carries what the grant still has to check
+// against the request, which this package cannot see: the key the assertion
+// is bound to (JKT, against the DPoP proof's key) and the jti to spend once
+// (JTI, remembered until Expires). Empty for an ordinary workload.
 type Workload struct {
 	Issuer  string
 	Subject string
+	Peer    bool
+	JKT     string
+	JTI     string
+	Expires time.Time
 }
 
 // VerifyWorkloadAssertion checks a projected service-account token, in a fixed
@@ -346,16 +384,25 @@ type Workload struct {
 // for most of its life and the pod presents it each time it asks; possession
 // of it is the credential, as possession of an enrolment key is. What makes
 // each request fresh is the DPoP proof the grant requires beside it.
+//
+// A PEER issuer's assertion (invariant 34) is another site's agent token and
+// is held to more, after everything above: the signed header's `typ` is
+// exactly `at+jwt`, `client_id` is its `sub` and it has no `act`, it lives at
+// most five minutes, it names a `cnf.jkt`, and it carries a `jti` of at most
+// 256 printable characters. The key and the jti go back to the grant in the Workload, which
+// compares the first with the DPoP proof's key and spends the second once;
+// that half needs the request, which this function does not see.
 func VerifyWorkloadAssertion(assertion string, find FindIssuerFunc, now time.Time) (Workload, error) {
 	iss, err := peekIssuer(assertion)
 	if err != nil {
 		return Workload{}, err
 	}
-	keys, aud, ok := find(iss)
+	wi, ok := find(iss)
 	if !ok {
 		return Workload{}, ErrIssuerNotTrusted
 	}
-	claims, err := delegation.VerifyToken(assertion, keys)
+	aud := wi.Audience
+	claims, err := delegation.VerifyToken(assertion, wi.Keys)
 	if err != nil {
 		return Workload{}, err
 	}
@@ -377,7 +424,83 @@ func VerifyWorkloadAssertion(assertion string, find FindIssuerFunc, now time.Tim
 	if exp-iat > int64(MaxAssertionLifetime/time.Second) {
 		return Workload{}, ErrTooLongLived
 	}
-	return Workload{Issuer: iss, Subject: sub}, nil
+	w := Workload{Issuer: iss, Subject: sub}
+	if wi.Peer {
+		if err := peerRules(assertion, claims, iat, exp, &w); err != nil {
+			return Workload{}, err
+		}
+	}
+	return w, nil
+}
+
+// peerRules holds a verified peer assertion to the shape of the agent token a
+// peer vouchryx issues: the header is read only after the signature over it
+// verified, so nothing here trusts an unsigned byte.
+func peerRules(assertion string, claims map[string]any, iat, exp int64, w *Workload) error {
+	if peekTyp(assertion) != PeerAssertionTyp {
+		return ErrPeerNotAnAgentToken
+	}
+	// The rest of an agent token's shape (invariant 24): an agent acting for
+	// nobody, so client_id is its sub and no act chain exists. Without this, a
+	// grant of the peer's that one day wrote at+jwt on a delegation would make
+	// that delegation an agent's credential here.
+	if cid, _ := claims["client_id"].(string); cid != w.Subject {
+		return ErrPeerNotAnAgentToken
+	}
+	if _, delegated := claims["act"]; delegated {
+		return ErrPeerNotAnAgentToken
+	}
+	if exp-iat > int64(MaxPeerAssertionLifetime/time.Second) {
+		return ErrPeerTooLongLived
+	}
+	cnf, _ := claims["cnf"].(map[string]any)
+	jkt, _ := cnf["jkt"].(string)
+	if jkt == "" {
+		return ErrPeerUnbound
+	}
+	jti, _ := claims["jti"].(string)
+	if !usableJTI(jti) {
+		return ErrPeerNoJTI
+	}
+	w.Peer, w.JKT, w.JTI, w.Expires = true, jkt, jti, time.Unix(exp, 0)
+	return nil
+}
+
+// maxPeerJTI bounds a peer jti, which this service keeps in memory until the
+// token expires and writes to its log: a peer's own jti is 32 characters.
+const maxPeerJTI = 256
+
+// usableJTI is 1 to maxPeerJTI bytes of printable ASCII with no space, so a
+// jti cannot grow the replay cache without bound or break a log line.
+func usableJTI(jti string) bool {
+	if jti == "" || len(jti) > maxPeerJTI {
+		return false
+	}
+	for i := 0; i < len(jti); i++ {
+		if jti[i] < 0x21 || jti[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// peekTyp reads the header's `typ`, empty when it cannot be read.
+func peekTyp(token string) string {
+	header, _, ok := strings.Cut(token, ".")
+	if !ok {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(header)
+	if err != nil {
+		return ""
+	}
+	var h struct {
+		Typ string `json:"typ"`
+	}
+	if json.Unmarshal(raw, &h) != nil {
+		return ""
+	}
+	return h.Typ
 }
 
 // oneAudience accepts `aud` as a string equal to want, or an array of exactly

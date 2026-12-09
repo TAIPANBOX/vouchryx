@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -10,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
 	"github.com/TAIPANBOX/vouchryx/internal/agents"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
+	"github.com/TAIPANBOX/vouchryx/internal/xaa"
 )
 
 // ClientCredentialsGrantType is RFC 6749 section 4.4's grant: an agent asking
@@ -44,27 +45,36 @@ const agentTokenMaxTTL = 5 * time.Minute
 //     mapped to the one agent bound to it); a refusal here is `invalid_client`
 //     and reaches the log only, because nobody is established to file it under;
 //  3. from here a refusal is filed under the agent: a DPoP proof is REQUIRED,
-//     because an unbound credential is a password by another name;
-//  4. a banned agent gets nothing (invariant 25);
+//     because an unbound credential is a password by another name; for a
+//     PEER's assertion (invariant 34) the proof's key must be the key the
+//     assertion is bound to, so a presenter without the key can neither use a
+//     lifted assertion nor burn it for its holder;
+//  4. a banned agent gets nothing (invariant 25), asked about every name the
+//     credential gives it (this site's id and, for a peer, the peer's own);
 //  5. the audience is one value from the allow-list (invariant 22's list and
 //     matcher), this service's own issuer when the request names none;
-//  6. the token is signed, the issue recorded, and no refresh token exists.
+//  6. a peer's jti is spent, once per peer, last before signing; the token is
+//     signed, the issue recorded, and no refresh token exists.
 func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) {
 	if s.Cfg.Agents == nil {
 		refuse(w, http.StatusBadRequest, "unauthorized_client", "agents_not_configured", nil)
 		return
 	}
-	agent, ok := s.authenticateAgent(w, r)
+	// One reading of the clock for the whole request: an assertion judged
+	// unexpired at one instant and remembered at a later one could be pruned
+	// from the replay cache the moment it was remembered (invariant 34).
+	now := s.now()
+	cred, ok := s.authenticateAgent(w, r, now)
 	if !ok {
 		return
 	}
+	agent := cred.Agent
 
 	deny := func(code, reason string, detail map[string]any) {
 		s.emit("delegation_denied", agent.ID, nil, merge(detail, map[string]any{"reason": reason, "grant": ClientCredentialsGrantType}))
 		refuse(w, http.StatusBadRequest, code, reason, detail)
 	}
 
-	now := s.now()
 	proof := r.Header.Get("DPoP")
 	if proof == "" {
 		deny("invalid_grant", "dpop_required", nil)
@@ -76,7 +86,21 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if e, banned := s.Revs.Banned([]string{agent.ID}); banned {
+	if cred.peer != nil {
+		if s.PeerReplay == nil {
+			// Fail closed: a jti that cannot be spent once is a jti that can be
+			// spent again. main wires the cache unconditionally.
+			refuse(w, http.StatusInternalServerError, "server_error", "no_peer_replay_cache", nil)
+			return
+		}
+		if thumb != cred.peer.JKT {
+			deny("invalid_grant", "peer_assertion_key_mismatch", map[string]any{
+				"presented": thumb, "bound": cred.peer.JKT, "assertion_iss": cred.peer.Issuer})
+			return
+		}
+	}
+
+	if e, banned := s.Revs.Banned(cred.parties()); banned {
 		deny("invalid_grant", "agent_banned", map[string]any{"banned_at": e.IssuedBefore})
 		return
 	}
@@ -115,11 +139,24 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		"org":       agent.Org,
 		"auth_src":  agent.AuthSource(),
 	}
+	// A peer's jti is spent here, last before signing and only after its key
+	// matched: a refusal before this point (a ban, an audience off the list)
+	// leaves the holder its token, and a retry is never filed as a replay.
+	if cred.peer != nil {
+		if err := s.PeerReplay.CheckAndRemember(cred.peer.Issuer, cred.peer.JTI, cred.peer.Expires, now); err != nil {
+			reason := "peer_assertion_replayed"
+			if errors.Is(err, xaa.ErrReplayCacheFull) {
+				reason = "peer_replay_cache_full"
+			}
+			deny("invalid_grant", reason, map[string]any{"assertion_iss": cred.peer.Issuer, "assertion_jti": cred.peer.JTI})
+			return
+		}
+	}
 	signed, ok := s.signOrRefuse(w, "at+jwt", claims)
 	if !ok {
 		return
 	}
-	s.emit("delegation_issued", agent.ID, nil, map[string]any{
+	issued := map[string]any{
 		"grant":      ClientCredentialsGrantType,
 		"jti":        jti,
 		"audience":   aud,
@@ -129,7 +166,13 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		"cnf_jkt":    thumb,
 		"cnf_source": "proof",
 		"expires_at": now.Add(ttl).Unix(),
-	})
+	}
+	if cred.peer != nil {
+		// The peer's own token, so a trail can join this issue to the one the
+		// peer recorded for the same agent (invariant 34).
+		issued["assertion_iss"], issued["assertion_jti"] = cred.peer.Issuer, cred.peer.JTI
+	}
+	s.emit("delegation_issued", agent.ID, nil, issued)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": signed,
 		"token_type":   "DPoP",
@@ -142,16 +185,16 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 // which of the agent's two ways in was wrong, or whether the agent exists, is
 // not the caller's to learn. The enrolment key is compared and dropped; it is
 // never logged, recorded or answered.
-func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (agents.Agent, bool) {
+func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request, now time.Time) (agentCredential, bool) {
 	id, secret, basic := clientSecretBasic(r)
 	assertionType := r.PostForm.Get("client_assertion_type")
 	assertion := r.PostForm.Get("client_assertion")
 	usesAssertion := assertionType != "" || assertion != ""
 
-	fail := func(reason string, detail map[string]any) (agents.Agent, bool) {
+	fail := func(reason string, detail map[string]any) (agentCredential, bool) {
 		w.Header().Set("WWW-Authenticate", "Basic")
 		refuse(w, http.StatusUnauthorized, "invalid_client", reason, detail)
-		return agents.Agent{}, false
+		return agentCredential{}, false
 	}
 	switch {
 	case basic && usesAssertion:
@@ -161,22 +204,26 @@ func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (agen
 		if !ok {
 			return fail("client_auth_failed", nil)
 		}
-		return a, true
+		return agentCredential{Agent: a}, true
 	case usesAssertion:
 		if assertionType != ClientAssertionJWTBearer || assertion == "" {
 			return fail("client_assertion_refused", map[string]any{"detail": "not an RFC 7523 jwt-bearer assertion"})
 		}
-		find := func(iss string) (delegation.Set, string, bool) {
+		find := func(iss string) (agents.WorkloadIssuer, bool) {
 			wl, ok := s.Cfg.FindWorkloadIssuer(iss)
 			if !ok {
-				return delegation.Set{}, "", false
+				return agents.WorkloadIssuer{}, false
 			}
-			return wl.Keys, wl.Audience, true
+			return agents.WorkloadIssuer{Keys: wl.Keys, Audience: wl.Audience, Peer: wl.Peer}, true
 		}
-		wl, err := agents.VerifyWorkloadAssertion(assertion, find, s.now())
+		wl, err := agents.VerifyWorkloadAssertion(assertion, find, now)
 		if err != nil {
 			return fail("client_assertion_refused", map[string]any{"detail": err.Error()})
 		}
+		// The binding is looked up by the issuer that VERIFIED the assertion and
+		// its subject together, so a peer site names only an agent the registry
+		// binds to that site: never one enrolled here by key, never one bound
+		// to another issuer (invariant 34).
 		a, ok := s.Cfg.Agents.ForWorkload(wl.Issuer, wl.Subject)
 		if !ok {
 			return fail("client_assertion_refused", map[string]any{
@@ -187,10 +234,33 @@ func (s *Server) authenticateAgent(w http.ResponseWriter, r *http.Request) (agen
 		if cid := r.PostForm.Get("client_id"); cid != "" && cid != a.ID {
 			return fail("client_assertion_refused", map[string]any{"detail": "client_id names another agent"})
 		}
-		return a, true
+		cred := agentCredential{Agent: a}
+		if wl.Peer {
+			cred.peer = &wl
+		}
+		return cred, true
 	default:
 		return fail("client_auth_missing", nil)
 	}
+}
+
+// agentCredential is who authenticated at step 2 of tokenClientCredentials
+// and, for a peer's assertion, what step 3 still has to check against the
+// request: the key it is bound to and the jti to spend.
+type agentCredential struct {
+	agents.Agent
+	peer *agents.Workload
+}
+
+// parties is everything the ban list is asked about (invariant 25): this
+// site's id for the agent and, for a peer's assertion whose subject is another
+// name, the peer's name for it, so a ban on either name stops the exchange.
+func (c agentCredential) parties() []string {
+	out := []string{c.ID}
+	if c.peer != nil && c.peer.Subject != c.ID {
+		out = append(out, c.peer.Subject)
+	}
+	return out
 }
 
 // clientSecretBasic reads RFC 6749 section 2.3.1's client_secret_basic: the

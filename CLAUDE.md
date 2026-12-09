@@ -1068,6 +1068,88 @@ not a convenience.
     what they hold. Mutants in README "Testing". Scenarios:
     `features/agent-credentials.feature`)*
 
+34. **A peer site's agent token is taken only bound, short-lived and once, and
+    names only an agent bound to that peer.** `@claude 2026-12-09`: the design
+    is this repository's, open to reversal, taken for the multi-site agent run
+    (a lab site and a cloud site under one budget and policy) on the reading
+    that the doors keep one issuer each and the trust between sites lives
+    here, through the client_credentials grant's RFC 7523 assertion and DPoP,
+    which mostly existed already.
+
+    A `VOUCHRYX_WORKLOAD_ISSUERS` line with a fourth `|peer` field marks another
+    site's vouchryx. Its assertion is that site's agent token (invariant 24)
+    and `agents.VerifyWorkloadAssertion` holds it, after every ordinary check,
+    to more: the signed header's `typ` is exactly `at+jwt`, `client_id` is its
+    `sub` and it has no `act` (the rest of invariant 24's shape), `exp - iat`
+    is at most five minutes, it names a `cnf.jkt`, and it carries a `jti` of
+    1 to 256 printable ASCII bytes. The grant then requires the DPoP proof's
+    key to be that `cnf.jkt` (`peer_assertion_key_mismatch`) and spends the
+    `jti`, once per peer issuer, in `Server.PeerReplay`
+    (`peer_assertion_replayed`), last before signing: a presenter without the
+    key can neither use a lifted token nor burn it for its holder, and a
+    refusal after the key matched (a ban, an audience off the list) leaves the
+    agent its token. One request reads the clock once, so a token is judged
+    unexpired and remembered at the same instant. Both refusals are filed under the agent the token names,
+    whose history it is. A missing cache refuses every peer assertion
+    (`no_peer_replay_cache`); main wires it. An ordinary workload line asks
+    none of this, exactly as before: a kubelet's token has no key and no jti.
+
+    The binding is looked up by the issuer that VERIFIED the assertion and its
+    subject together (`ForWorkload(wl.Issuer, wl.Subject)`), so a peer names
+    only an agent the registry binds to it: never one enrolled here by key,
+    never one bound to another issuer. The ban is asked about every name the
+    credential gives the agent (`agentCredential.parties()`: this site's id and
+    the peer's own), so a ban on either stops the exchange. The token issued
+    says `auth_src: workload:<peer iss>` and its `delegation_issued` record
+    names `assertion_iss` and `assertion_jti`, so a trail joins the two issues.
+
+    A peer line that names this service's own issuer, whose audience is not
+    `VOUCHRYX_ISSUER` exactly, that shares its issuer with another line, or
+    whose issuer is also in `VOUCHRYX_TRUSTED_ISSUERS`, refuses the start: the
+    first would make this service's own agent tokens credentials here, the
+    second would make a token the peer minted for another door spendable here,
+    the third would let an ordinary line answer first and ask none of the peer
+    rules, and the fourth would make the peer's agent token an exchange's actor
+    token, asked none of them. The marker on a trusted
+    issuer, or any other fourth field on a workload issuer, refuses the start.
+    A peer's own revocations are not read here (README Limits): revoke at both
+    sites, or ban here.
+    *(gate: `scripts/agents-have-one-reading.sh` rule 4, every function under
+    internal/api that verifies a workload assertion maps it with
+    `.ForWorkload(<v>.Issuer, <v>.Subject)` and `ForWorkload` reads `byID` only
+    with the id its binding gave, seven cases in `gates-have-teeth.sh`;
+    `scripts/every-issuance-checks-the-ban.sh`, the agent grant asks the ban
+    list about `.parties()`, two cases. Tests:
+    `TestAPeerAgentTokenIsAcceptedAsABoundAssertion`,
+    `TestAPeerAssertionThatIsNotABoundShortLivedAgentTokenIsRefused`,
+    `TestAnOrdinaryWorkloadIssuerAsksNoneOfThePeerRules` (`internal/agents`);
+    `TestAPeerMarkedWorkloadIssuerIsReadAsPeer`,
+    `TestThePeerMarkerIsRefusedOnATrustedIssuer`,
+    `TestAWorkloadIssuerFourthFieldOtherThanPeerRefusesToStart`,
+    `TestAPeerIssuerThatIsThisServiceOrMintsForAnotherAudienceRefusesToStart`,
+    `TestAPeerIssuerSharingItsIssWithAnotherLineRefusesToStart`,
+    `TestAPeerIssuerThatIsAlsoATrustedIssuerRefusesToStart`
+    (`internal/config`); `TestAPeerSitesAgentTokenGetsItsBoundAgentACloudToken`,
+    `TestAPeerAssertionPresentedWithAnotherKeyIsRefused`,
+    `TestAReplayedPeerAssertionIsRefused`,
+    `TestAPeerAssertionThatIsNotABoundShortLivedAgentTokenIsRefusedAtTheDoor`,
+    `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`,
+    `TestABanInTheCloudStopsThePeerExchange`,
+    `TestAnOrdinaryWorkloadTokenIsStillUnboundAndReusable`,
+    `TestWithNoPeerReplayCacheAPeerAssertionIsRefused`,
+    `TestARefusedPeerExchangeDoesNotSpendTheToken`,
+    `TestAPeerTokenIsJudgedAndRememberedAtOneInstant` (`internal/api`);
+    `TestAPeerSitesAgentIsIssuedACloudTokenByTheRealBinary`
+    (`internal/manifest`, two built binaries as two sites, red with the cache
+    unwired). Red first against a scaffold with the types and no rules (the
+    review's additions red against the first version); three
+    pass before and after by design, as controls of what already held
+    (`TestThePeerMarkerIsRefusedOnATrustedIssuer`,
+    `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`,
+    `TestAnOrdinaryWorkloadTokenIsStillUnboundAndReusable`), held instead by
+    the mutants that break them. Mutants in README "Testing". Scenarios:
+    `features/peer-issuers.feature`)*
+
 ## Distribution
 
 Published as a container image, `ghcr.io/taipanbox/vouchryx`, built by

@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-514-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-534-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -267,7 +267,10 @@ VOUCHRYX_AGENTS_FILE      the same table in a file, read again while this runs
 VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path` per cluster whose projected
                           service-account tokens prove which agent is asking;
                           required for every issuer VOUCHRYX_AGENTS or the
-                          agents file binds to
+                          agents file binds to. `iss|aud|jwks-path|peer` marks
+                          another site's vouchryx (CLAUDE.md invariant 34): its
+                          aud is VOUCHRYX_ISSUER exactly, its iss is not, and
+                          it has one line
 ```
 
 A missing or malformed value **aborts the process** and names the variable. A
@@ -505,7 +508,19 @@ exactly one of two ways:
   It is verified with the cluster's key set from `VOUCHRYX_WORKLOAD_ISSUERS`,
   with the key its `kid` names, the algorithm from the key type, exactly one
   audience, at most an hour of life, and it maps to the one agent bound to its
-  `iss` and `sub`. No static secret exists anywhere.
+  `iss` and `sub`. No static secret exists anywhere;
+- **a peer site's agent token** (CLAUDE.md invariant 34): another vouchryx,
+  marked `|peer` on its `VOUCHRYX_WORKLOAD_ISSUERS` line, issued its own agent
+  an agent token addressed to this service, and the agent presents it as the
+  same RFC 7523 assertion. On top of a workload token's rules it must be an
+  `at+jwt` agent token (`client_id` its `sub`, no `act`), live at most five
+  minutes, name a `cnf.jkt` equal to the key of this request's DPoP proof, and
+  carry a `jti` of at most 256 printable characters, which is spent once per
+  peer, after the key matched and last before signing (a presenter without the
+  key can neither use a lifted token nor burn it, and a refused request leaves
+  the agent its token). It maps to an agent bound to that peer, never to one
+  enrolled here by key or bound to another issuer. A peer that is also a
+  trusted issuer refuses the start.
 
 What comes back is the contract every door verifies:
 
@@ -520,7 +535,7 @@ What comes back is the contract every door verifies:
 | `jti` | random, for revocation |
 | `cnf.jkt` | the thumbprint of the key that signed the proof |
 | `unit`, `org` | from the agent's registry line |
-| `auth_src` | `enrolment-key`, or `workload:<issuer>` |
+| `auth_src` | `enrolment-key`, or `workload:<issuer>` (a cluster's, or a peer site's vouchryx) |
 
 No refresh token, and `token_type` is `DPoP`. An agent token presented as the
 `actor_token` of an exchange, once the operator lists this service's own
@@ -553,6 +568,30 @@ took a restart (home lab, 2026-12-05). Removing a line removes the agent; a
 token it already holds lives out its five minutes unless it is banned. An empty
 file is refused, so the last agent is stopped with a ban rather than by emptying
 the file.
+
+**An agent at another site gets this site's token without the doors here
+trusting that site.** The doors keep one issuer each. The other site's vouchryx
+is a peer line here, its agent is bound to it in the registry, and the agent
+exchanges its own site's token for this one's (the cloud is `$CLOUD`, the
+forge `$FORGE`):
+
+```text
+# on the cloud: the forge is a peer, its key set is the one the forge serves
+VOUCHRYX_WORKLOAD_ISSUERS="$FORGE|$CLOUD|/etc/vouchryx/forge.jwks.json|peer"
+# the forge's agent, bound under the forge's name for it
+echo "agent://forge.example/agents/edge|edge|forge|workload:$FORGE#agent://forge.example/agents/edge" >> agents
+
+# the agent: a forge token addressed to the cloud, then the cloud's own
+grant_type=client_credentials resource=$CLOUD                        -> $FORGE/v1/token
+grant_type=client_credentials client_assertion=<forge token>         -> $CLOUD/v1/token
+  client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+  (each request with a DPoP proof from the same agent key)
+```
+
+The cloud token says `auth_src: workload:$FORGE`, and its `delegation_issued`
+record names the forge token's `assertion_iss` and `assertion_jti`, so a trail
+joins the two issues. A ban here stops the agent by this site's id or by the
+forge's name for it.
 
 **Stopping an agent is one call**, and so is letting it back:
 
@@ -663,8 +702,30 @@ line, both written every time.
 
 ## Testing
 
-386 tests. Tier T3: these are authorization decisions where a wrong answer is
+406 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
+
+**The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
+36 were caught by a named test, two of them only after the suite was
+strengthened.** Each peer rule dropped in turn (the `typ`, `client_id`, `act`,
+the five-minute cap, `cnf.jkt`, the jti, its length bound and its character
+check), the `typ` compared case-insensitively, the cap raised to six minutes,
+the jti bound moved by one, the rules asked of ordinary lines instead, the
+bound key or the jti's lifetime not handed back, the marker never set or
+accepted on a trusted issuer, the self-issuer, audience (dropped and compared
+by prefix), one-line and also-trusted checks dropped, the marker not passed to
+the verification, the proof key not compared, the jti not spent, spent before
+the key is compared, spent before the audience is judged, spent per agent,
+spent at a second reading of the clock, the peer half not kept, the ban asked
+about this site's id only, the missing cache not refused, the peer's token not
+named on the record, `ForWorkload` falling back to an agent enrolled here or
+ignoring the issuer, and `main` not wiring the cache (caught by the two-binary
+test). The two survivors: the jti spent per agent rather than per peer (a jti
+is unique per issuer, and `TestAReplayedPeerAssertionIsRefused` now presents a
+spent jti on a token for another agent of the same peer), and both
+`ForWorkload` faults, which `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`
+missed once the jti rule refused its cases first; its cases now carry a usable
+jti.
 
 **The agents file (invariant 33) was planted with 19 faults, one at a time: 18
 were caught by a named test.** The registry's swap made a no-op and its nil
@@ -777,6 +838,7 @@ staticcheck ./...
 ./scripts/every-refusal-reaches-the-operator.sh
 ./scripts/every-issuance-checks-the-ban.sh
 ./scripts/every-subject-exchange-asks-the-marker.sh
+./scripts/agents-have-one-reading.sh
 ./scripts/gates-have-teeth.sh    # needs a clean tree
 ```
 
@@ -789,6 +851,25 @@ How this version works, and where each claim was run.
   marker is the operator accepting that for that issuer (CLAUDE.md invariant
   26). And a captured actor token with no key, though it issues nothing, still
   lets its presenter file `delegation_denied` events under that agent.
+
+- **A peer site's revocations are not read here.** A token the peer revoked can
+  still be exchanged here until its own expiry, at most five minutes, and the
+  token this site issues lives its own five minutes after that. Revoke at both
+  sites, or ban here, which stops the exchange at once (CLAUDE.md invariant 34).
+- **The peer jti cache is in memory**, like the Cross App Access one: a restart
+  forgets it, so a peer token presented before a restart can be presented once
+  more after it, inside its five minutes, and only by the holder of the key it
+  is bound to.
+- **The peer jti cache holds 10,000 entries, shared by every peer.** A peer
+  agent that mints its own tokens without limit and exchanges about thirty a
+  second fills it in five minutes, and from then on every peer's exchange is
+  refused (`peer_replay_cache_full`, in the log) until entries expire. It fails
+  closed; a per-peer bound is the next step.
+- **A peer's key set is a file**, read again every `VOUCHRYX_JWKS_RELOAD_SECONDS`
+  (invariant 29). When the peer rotates its key (a keyryx-mode peer every 36
+  hours), the file has to follow or the peer's agents stop at their next
+  exchange; the agents of this site carry on. Each site's `VOUCHRYX_ISSUER` has
+  to be its own: a peer line naming this service's own issuer refuses the start.
 
 - **The revocation store is a local file**: no replication, no cross-instance
   sharing, compacted only at start (a long-running process under heavy
@@ -965,6 +1046,8 @@ How this version works, and where each claim was run.
       required), by enrolment key or by a cluster's workload token; closed
       while `VOUCHRYX_AGENTS` is unset
 - [x] One-call stop: a ban that holds until lifted and survives a restart
+- [x] Agents of another site: a peer vouchryx's bound, one-time agent token in,
+      this site's own token out, only for agents bound to that peer
 - [x] Run against a real OpenID provider, Keycloak 26.8.1: `labs/oidc-keycloak`, `docs/live-oidc-run.md`
 - [ ] An upper IdP in the sandbox; the profile mints a demo issuer instead
 - [x] Rooms in the other repos' shared stack diagram, which now includes Vouchryx

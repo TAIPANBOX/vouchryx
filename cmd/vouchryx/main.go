@@ -87,7 +87,11 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		// and Server.Replay is assumed non-nil by construction, the same
 		// convention Revs and Proofs already follow.
 		Replay: xaa.NewReplayCache(),
-		Now:    time.Now,
+		// The peer assertions' jti cache (invariant 34), its own so a flood of
+		// one grant cannot crowd the other's out; wired unconditionally for the
+		// same reason, and a peer assertion is refused while it is nil.
+		PeerReplay: xaa.NewReplayCache(),
+		Now:        time.Now,
 	}
 	if cfg.RevocationsPath != "" {
 		st, got, err := revoke.OpenStore(cfg.RevocationsPath, time.Now())
