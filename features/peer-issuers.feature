@@ -39,6 +39,18 @@ Feature: An agent at another site gets this site's token without the doors trust
     Then nothing is issued and the operator's log says it was replayed
     And a fresh token from the same peer is still exchanged
 
+  # @test:TestARefusedPeerExchangeDoesNotSpendTheToken
+  Scenario: A refused exchange leaves the agent its peer token
+    Given a peer's agent that asked for an audience this site does not issue for
+    When it asks again with the same peer token and an audience on the list
+    Then this site issues its token, and only then is the peer token spent
+
+  # @test:TestAPeerTokenIsJudgedAndRememberedAtOneInstant
+  Scenario: One request, one instant
+    Given a peer token that ends within the request's own handling
+    When it is presented twice
+    Then it is issued once, because it is judged and remembered at the same instant
+
   # @test:TestAPeerAgentTokenIsAcceptedAsABoundAssertion
   Scenario: What a peer's token is read for
     Given a peer site's agent token
@@ -47,7 +59,7 @@ Feature: An agent at another site gets this site's token without the doors trust
 
   # @test:TestAPeerAssertionThatIsNotABoundShortLivedAgentTokenIsRefused
   Scenario: Only a bound, short-lived agent token passes a peer line
-    Given a token from the peer that is not an agent token, lives over five minutes, names no key, or carries no jti
+    Given a token from the peer that is not an agent token, names another client or carries an act chain, lives over five minutes, names no key, or carries no jti or one over 256 printable characters
     When it is verified against a peer line
     Then it is refused, while an ordinary workload line would have taken it
 
@@ -111,6 +123,12 @@ Feature: An agent at another site gets this site's token without the doors trust
     Given a peer line naming this service's own issuer, or an audience other than this service's issuer
     When the configuration is read
     Then the start is refused, and an ordinary line with another audience still starts
+
+  # @test:TestAPeerIssuerThatIsAlsoATrustedIssuerRefusesToStart
+  Scenario: A peer is not also a trusted issuer
+    Given a peer line and a trusted issuer line for the same issuer
+    When the configuration is read
+    Then the start is refused, and an ordinary workload line beside the same trusted issuer still starts
 
   # @test:TestAPeerIssuerSharingItsIssWithAnotherLineRefusesToStart
   Scenario: A peer has one line

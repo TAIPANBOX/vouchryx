@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-531-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-534-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -513,11 +513,14 @@ exactly one of two ways:
   marked `|peer` on its `VOUCHRYX_WORKLOAD_ISSUERS` line, issued its own agent
   an agent token addressed to this service, and the agent presents it as the
   same RFC 7523 assertion. On top of a workload token's rules it must be an
-  `at+jwt` token, live at most five minutes, name a `cnf.jkt` equal to the key
-  of this request's DPoP proof, and carry a `jti`, which is spent once per peer
-  and only after the key matched (a presenter without the key can neither use
-  a lifted token nor burn it). It maps to an agent bound to that peer, never to
-  one enrolled here by key or bound to another issuer.
+  `at+jwt` agent token (`client_id` its `sub`, no `act`), live at most five
+  minutes, name a `cnf.jkt` equal to the key of this request's DPoP proof, and
+  carry a `jti` of at most 256 printable characters, which is spent once per
+  peer, after the key matched and last before signing (a presenter without the
+  key can neither use a lifted token nor burn it, and a refused request leaves
+  the agent its token). It maps to an agent bound to that peer, never to one
+  enrolled here by key or bound to another issuer. A peer that is also a
+  trusted issuer refuses the start.
 
 What comes back is the contract every door verifies:
 
@@ -699,25 +702,30 @@ line, both written every time.
 
 ## Testing
 
-403 tests. Tier T3: these are authorization decisions where a wrong answer is
+406 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-**The peer issuer (invariant 34) was planted with 28 faults, one at a time: all
-28 were caught by a named test, one of them only after the suite was
-strengthened.** Each peer rule dropped in turn (the `typ`, the five-minute
-cap, `cnf.jkt`, `jti`), the `typ` compared case-insensitively, the cap raised to
-six minutes, the rules asked of ordinary lines instead, the bound key or the
-jti's lifetime not handed back, the marker never set or accepted on a trusted
-issuer, the self-issuer, audience (dropped and compared by prefix) and
-one-line checks dropped, the marker not passed to the verification, the proof
-key not compared, the jti not spent, spent before the key is compared, the
-peer half not kept, the ban asked about this site's id only, the missing cache
-not refused, the peer's token not named on the record, `ForWorkload` falling
-back to an agent enrolled here or ignoring the issuer, and `main` not wiring
-the cache (caught by the two-binary test). The survivor was the jti spent per
-agent rather than per peer: a jti is unique per issuer, and
-`TestAReplayedPeerAssertionIsRefused` now presents a spent jti on a token for
-another agent of the same peer.
+**The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
+36 were caught by a named test, two of them only after the suite was
+strengthened.** Each peer rule dropped in turn (the `typ`, `client_id`, `act`,
+the five-minute cap, `cnf.jkt`, the jti, its length bound and its character
+check), the `typ` compared case-insensitively, the cap raised to six minutes,
+the jti bound moved by one, the rules asked of ordinary lines instead, the
+bound key or the jti's lifetime not handed back, the marker never set or
+accepted on a trusted issuer, the self-issuer, audience (dropped and compared
+by prefix), one-line and also-trusted checks dropped, the marker not passed to
+the verification, the proof key not compared, the jti not spent, spent before
+the key is compared, spent before the audience is judged, spent per agent,
+spent at a second reading of the clock, the peer half not kept, the ban asked
+about this site's id only, the missing cache not refused, the peer's token not
+named on the record, `ForWorkload` falling back to an agent enrolled here or
+ignoring the issuer, and `main` not wiring the cache (caught by the two-binary
+test). The two survivors: the jti spent per agent rather than per peer (a jti
+is unique per issuer, and `TestAReplayedPeerAssertionIsRefused` now presents a
+spent jti on a token for another agent of the same peer), and both
+`ForWorkload` faults, which `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`
+missed once the jti rule refused its cases first; its cases now carry a usable
+jti.
 
 **The agents file (invariant 33) was planted with 19 faults, one at a time: 18
 were caught by a named test.** The registry's swap made a no-op and its nil
@@ -852,6 +860,11 @@ How this version works, and where each claim was run.
   forgets it, so a peer token presented before a restart can be presented once
   more after it, inside its five minutes, and only by the holder of the key it
   is bound to.
+- **The peer jti cache holds 10,000 entries, shared by every peer.** A peer
+  agent that mints its own tokens without limit and exchanges about thirty a
+  second fills it in five minutes, and from then on every peer's exchange is
+  refused (`peer_replay_cache_full`, in the log) until entries expire. It fails
+  closed; a per-peer bound is the next step.
 - **A peer's key set is a file**, read again every `VOUCHRYX_JWKS_RELOAD_SECONDS`
   (invariant 29). When the peer rotates its key (a keyryx-mode peer every 36
   hours), the file has to follow or the peer's agents stop at their next

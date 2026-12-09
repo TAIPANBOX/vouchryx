@@ -1079,13 +1079,17 @@ not a convenience.
     A `VOUCHRYX_WORKLOAD_ISSUERS` line with a fourth `|peer` field marks another
     site's vouchryx. Its assertion is that site's agent token (invariant 24)
     and `agents.VerifyWorkloadAssertion` holds it, after every ordinary check,
-    to four more: the signed header's `typ` is exactly `at+jwt`, `exp - iat` is
-    at most five minutes, it names a `cnf.jkt`, and it carries a `jti`. The
-    grant then requires the DPoP proof's key to be that `cnf.jkt`
-    (`peer_assertion_key_mismatch`) and only then spends the `jti`, once per
-    peer issuer, in `Server.PeerReplay` (`peer_assertion_replayed`), so a
-    presenter without the key can neither use a lifted token nor burn it for
-    its holder. Both refusals are filed under the agent the token names,
+    to more: the signed header's `typ` is exactly `at+jwt`, `client_id` is its
+    `sub` and it has no `act` (the rest of invariant 24's shape), `exp - iat`
+    is at most five minutes, it names a `cnf.jkt`, and it carries a `jti` of
+    1 to 256 printable ASCII bytes. The grant then requires the DPoP proof's
+    key to be that `cnf.jkt` (`peer_assertion_key_mismatch`) and spends the
+    `jti`, once per peer issuer, in `Server.PeerReplay`
+    (`peer_assertion_replayed`), last before signing: a presenter without the
+    key can neither use a lifted token nor burn it for its holder, and a
+    refusal after the key matched (a ban, an audience off the list) leaves the
+    agent its token. One request reads the clock once, so a token is judged
+    unexpired and remembered at the same instant. Both refusals are filed under the agent the token names,
     whose history it is. A missing cache refuses every peer assertion
     (`no_peer_replay_cache`); main wires it. An ordinary workload line asks
     none of this, exactly as before: a kubelet's token has no key and no jti.
@@ -1100,11 +1104,13 @@ not a convenience.
     names `assertion_iss` and `assertion_jti`, so a trail joins the two issues.
 
     A peer line that names this service's own issuer, whose audience is not
-    `VOUCHRYX_ISSUER` exactly, or that shares its issuer with another line,
-    refuses the start: the first would make this service's own agent tokens
-    credentials here, the second would make a token the peer minted for
-    another door spendable here, and the third would let an ordinary line
-    answer first and ask none of the peer rules. The marker on a trusted
+    `VOUCHRYX_ISSUER` exactly, that shares its issuer with another line, or
+    whose issuer is also in `VOUCHRYX_TRUSTED_ISSUERS`, refuses the start: the
+    first would make this service's own agent tokens credentials here, the
+    second would make a token the peer minted for another door spendable here,
+    the third would let an ordinary line answer first and ask none of the peer
+    rules, and the fourth would make the peer's agent token an exchange's actor
+    token, asked none of them. The marker on a trusted
     issuer, or any other fourth field on a workload issuer, refuses the start.
     A peer's own revocations are not read here (README Limits): revoke at both
     sites, or ban here.
@@ -1121,7 +1127,8 @@ not a convenience.
     `TestThePeerMarkerIsRefusedOnATrustedIssuer`,
     `TestAWorkloadIssuerFourthFieldOtherThanPeerRefusesToStart`,
     `TestAPeerIssuerThatIsThisServiceOrMintsForAnotherAudienceRefusesToStart`,
-    `TestAPeerIssuerSharingItsIssWithAnotherLineRefusesToStart`
+    `TestAPeerIssuerSharingItsIssWithAnotherLineRefusesToStart`,
+    `TestAPeerIssuerThatIsAlsoATrustedIssuerRefusesToStart`
     (`internal/config`); `TestAPeerSitesAgentTokenGetsItsBoundAgentACloudToken`,
     `TestAPeerAssertionPresentedWithAnotherKeyIsRefused`,
     `TestAReplayedPeerAssertionIsRefused`,
@@ -1129,10 +1136,13 @@ not a convenience.
     `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`,
     `TestABanInTheCloudStopsThePeerExchange`,
     `TestAnOrdinaryWorkloadTokenIsStillUnboundAndReusable`,
-    `TestWithNoPeerReplayCacheAPeerAssertionIsRefused` (`internal/api`);
+    `TestWithNoPeerReplayCacheAPeerAssertionIsRefused`,
+    `TestARefusedPeerExchangeDoesNotSpendTheToken`,
+    `TestAPeerTokenIsJudgedAndRememberedAtOneInstant` (`internal/api`);
     `TestAPeerSitesAgentIsIssuedACloudTokenByTheRealBinary`
     (`internal/manifest`, two built binaries as two sites, red with the cache
-    unwired). Red first against a scaffold with the types and no rules; three
+    unwired). Red first against a scaffold with the types and no rules (the
+    review's additions red against the first version); three
     pass before and after by design, as controls of what already held
     (`TestThePeerMarkerIsRefusedOnATrustedIssuer`,
     `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`,

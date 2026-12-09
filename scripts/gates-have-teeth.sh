@@ -362,7 +362,7 @@ fault "agents: ForWorkload is keyed without the issuer" \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: no workload verification is left to judge" \
-  internal/api/agents.go 'agents.VerifyWorkloadAssertion(assertion, find, s.now())' 'verifyGone(assertion, find, s.now())' \
+  internal/api/agents.go 'agents.VerifyWorkloadAssertion(assertion, find, now)' 'verifyGone(assertion, find, now)' \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: ForWorkload is gone" \
