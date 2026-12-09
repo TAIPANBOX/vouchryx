@@ -260,7 +260,9 @@ func TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer(t *testing.T) {
 		// This site's name for an agent the peer calls by another name.
 		"this site's id of a bound agent": mirrorCloud,
 	} {
-		w, body := p.present(t, p.peerToken(t, "bind-"+name, map[string]any{"sub": sub, "client_id": sub}, nil), p.holder, "bind-p-"+name)
+		// The jti is a usable one, so a refusal is the binding's and not the
+		// jti rule's.
+		w, body := p.present(t, p.peerToken(t, "bind-"+strings.ReplaceAll(name, " ", "-"), map[string]any{"sub": sub, "client_id": sub}, nil), p.holder, "bind-p-"+name)
 		if w.Code != http.StatusUnauthorized || body["error"] != "invalid_client" || body["access_token"] != nil {
 			t.Errorf("%s: %d %v", name, w.Code, body)
 		}
