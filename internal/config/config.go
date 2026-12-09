@@ -59,6 +59,11 @@ type Issuer struct {
 	// only by the operator, with a fourth `|unbound` field on its
 	// VOUCHRYX_TRUSTED_ISSUERS line; never read from a token (invariant 26).
 	Unbound bool
+	// Peer marks a workload issuer that is another site's vouchryx, whose
+	// assertion is that site's agent token and is held to the peer rules
+	// (invariant 34). Set only by the operator, with a fourth `|peer` field on
+	// its VOUCHRYX_WORKLOAD_ISSUERS line; never read from a token.
+	Peer bool
 	// src is where Keys came from and what refreshes them. Nil for an issuer
 	// built by hand (a test), which then keeps the Keys it was built with.
 	src *keySource
@@ -299,6 +304,9 @@ func FromEnv() (Config, error) {
 	if err != nil {
 		return c, err
 	}
+	if err := checkPeers(c.Issuer, workloads); err != nil {
+		return c, err
+	}
 	c.Workloads = workloads
 	spec, file := os.Getenv("VOUCHRYX_AGENTS"), os.Getenv(AgentsFileVar)
 	switch {
@@ -519,15 +527,17 @@ func validIssuerURL(raw string) error {
 	return nil
 }
 
-// loadTrusted parses `iss|aud|<jwks-file>[|unbound]` entries, one per line, for
+// loadTrusted parses `iss|aud|<jwks-file>[|marker]` entries, one per line, for
 // the variable named `name` (VOUCHRYX_TRUSTED_ISSUERS or VOUCHRYX_WORKLOAD_ISSUERS:
 // one grammar, one parser, and every refusal names the variable it read).
 //
-// The optional fourth field is the marker that says an issuer's subject tokens
-// carry no cnf.jkt (invariant 26). A three-field line parses exactly as it did
-// before the marker existed. Anything else in the fourth field refuses the
-// start, rather than being read as part of the JWKS path, so a typo cannot
-// silently leave an issuer unmarked or marked.
+// The optional fourth field is a marker, one per variable: `unbound` on a
+// trusted issuer says its subject tokens carry no cnf.jkt (invariant 26), and
+// `peer` on a workload issuer says it is another site's vouchryx (invariant
+// 34). A three-field line parses exactly as it did before either marker
+// existed. Anything else in the fourth field, including the other variable's
+// marker, refuses the start rather than being read as part of the JWKS path,
+// so a typo cannot silently leave an issuer unmarked or marked.
 func loadTrusted(name, spec string) ([]Issuer, error) {
 	if spec == "" {
 		return nil, nil
@@ -539,18 +549,25 @@ func loadTrusted(name, spec string) ([]Issuer, error) {
 			return nil, fmt.Errorf(
 				"%s entry %q is not `iss|aud|jwks-path`", name, line)
 		}
-		unbound := false
+		unbound, peer := false, false
 		if len(parts) == 4 {
-			if parts[3] != "unbound" {
+			switch {
+			case name == "VOUCHRYX_WORKLOAD_ISSUERS" && parts[3] == "peer":
+				peer = true
+			case name == "VOUCHRYX_WORKLOAD_ISSUERS" && parts[3] == "unbound":
+				return nil, fmt.Errorf(
+					"%s takes no fourth field but `peer`: the unbound marker is for VOUCHRYX_TRUSTED_ISSUERS only", name)
+			case name == "VOUCHRYX_WORKLOAD_ISSUERS":
+				return nil, fmt.Errorf(
+					"%s entry for %s has a fourth field %q; the only fourth field it takes is `peer`, "+
+						"which marks the issuer as another site's vouchryx", name, parts[0], parts[3])
+			case parts[3] != "unbound":
 				return nil, fmt.Errorf(
 					"%s entry for %s has a fourth field %q; the only fourth field it takes is `unbound`, "+
 						"which marks the issuer as one whose subject tokens carry no key", name, parts[0], parts[3])
+			default:
+				unbound = true
 			}
-			if name != "VOUCHRYX_TRUSTED_ISSUERS" {
-				return nil, fmt.Errorf(
-					"%s takes no fourth field: the unbound marker is for VOUCHRYX_TRUSTED_ISSUERS only", name)
-			}
-			unbound = true
 		}
 		if parts[1] == "" {
 			// The audience check in internal/api matches a token's aud
@@ -565,10 +582,45 @@ func loadTrusted(name, spec string) ([]Issuer, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Issuer{Iss: parts[0], Audience: parts[1], Keys: set, Unbound: unbound,
+		out = append(out, Issuer{Iss: parts[0], Audience: parts[1], Keys: set, Unbound: unbound, Peer: peer,
 			src: newKeySource(name, parts[0], parts[2], raw, set)})
 	}
 	return out, nil
+}
+
+// checkPeers refuses a peer line (invariant 34) that could not mean what it
+// says. A peer is ANOTHER site: one naming this service's own issuer would make
+// every agent token this service mints, which by default it mints for its own
+// issuer, a credential for whichever agent the line binds. A peer mints for
+// THIS service: an audience that is anything else is a token the peer issued
+// for another door, its gateway say, which would become spendable here. And a
+// peer has one line: FindWorkloadIssuer takes the first line for an issuer, so
+// an ordinary line beside a peer line for the same issuer would answer first
+// and ask none of the peer rules, or the reverse.
+func checkPeers(issuer string, workloads []Issuer) error {
+	const name = "VOUCHRYX_WORKLOAD_ISSUERS"
+	lines := map[string]int{}
+	for _, w := range workloads {
+		lines[w.Iss]++
+	}
+	for _, w := range workloads {
+		if !w.Peer {
+			continue
+		}
+		if w.Iss == issuer {
+			return fmt.Errorf("%s entry for %s is marked peer and names this service's own issuer; "+
+				"a peer is another site's vouchryx", name, w.Iss)
+		}
+		if w.Audience != issuer {
+			return fmt.Errorf("%s entry for %s is marked peer with audience %q; a peer's assertion is minted for "+
+				"this service, so its audience is VOUCHRYX_ISSUER (%s) exactly", name, w.Iss, w.Audience, issuer)
+		}
+		if lines[w.Iss] > 1 {
+			return fmt.Errorf("%s names %s on %d lines and one is marked peer; the first line found would decide "+
+				"whether the peer rules are asked, so a peer has one line", name, w.Iss, lines[w.Iss])
+		}
+	}
+	return nil
 }
 
 func env(name, fallback string) string {

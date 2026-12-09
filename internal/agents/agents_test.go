@@ -192,11 +192,11 @@ func (c *cluster) token(t *testing.T, now time.Time, over map[string]any, hdr ma
 }
 
 func (c *cluster) find() FindIssuerFunc {
-	return func(iss string) (delegation.Set, string, bool) {
+	return func(iss string) (WorkloadIssuer, bool) {
 		if iss != k8sIss {
-			return delegation.Set{}, "", false
+			return WorkloadIssuer{}, false
 		}
-		return delegation.Set{Keys: []delegation.JWK{c.jwk()}}, k8sAud, true
+		return WorkloadIssuer{Keys: delegation.Set{Keys: []delegation.JWK{c.jwk()}}, Audience: k8sAud}, true
 	}
 }
 

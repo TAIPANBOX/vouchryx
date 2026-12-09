@@ -13,7 +13,15 @@
 #      disagree about what a usable list is;
 #   3. cmd/vouchryx reloads the agents (ReloadAgents) and listens for SIGHUP, so
 #      enrolling an agent never needs the restart that, in keyryx mode, issued
-#      no token to any agent for 2 min 10 s (home lab, 2026-12-05).
+#      no token to any agent for 2 min 10 s (home lab, 2026-12-05);
+#   4. a verified workload assertion names an agent only through the registry's
+#      workload bindings (invariant 34): every function under internal/api that
+#      calls VerifyWorkloadAssertion maps the result with
+#      `.ForWorkload(<v>.Issuer, <v>.Subject)`, the issuer that verified it
+#      beside the subject, and Registry.ForWorkload looks the binding up keyed
+#      by both and reads byID only with the id that binding gave. So a peer
+#      site, or a cluster, names only an agent bound to IT: never one enrolled
+#      here by key, never one bound to another issuer.
 #
 # The subjects are discovered: every non-test Go file under cmd/ and internal/.
 # A comment naming a call is not a call.
@@ -73,4 +81,57 @@ if [ -z "$(printf '%s\n' "$main" | calls 'signal[.]Notify[(].*syscall[.]SIGHUP')
   echo "FAIL: cmd/vouchryx does not listen for SIGHUP, so a hang-up ends the process instead of reading the files again" >&2
   exit 1
 fi
-echo "agents: one reading in internal/config, used by the start and the reload; main reloads on its interval and on SIGHUP"
+python3 - <<'PY2'
+import re, sys, pathlib
+
+def code(line):
+    return line.split("//", 1)[0]
+
+def functions(path):
+    """(name, [(lineno, code)]) for every top-level func in a Go file."""
+    out, name, body = [], None, []
+    for i, line in enumerate(path.read_text().split("\n"), 1):
+        m = re.match(r"^func (?:\([^)]*\) )?([A-Za-z_][A-Za-z0-9_]*)", line)
+        if m:
+            if name:
+                out.append((name, body))
+            name, body = m.group(1), []
+            continue
+        if name:
+            body.append((i, code(line)))
+    if name:
+        out.append((name, body))
+    return out
+
+bad, subjects = [], 0
+mapped = re.compile(r"\.ForWorkload\(\s*(\w+)\.Issuer\s*,\s*\1\.Subject\s*\)")
+for src in sorted(pathlib.Path("internal/api").glob("*.go")):
+    if src.name.endswith("_test.go"):
+        continue
+    for name, body in functions(src):
+        verify = [i for i, c in body if "VerifyWorkloadAssertion(" in c]
+        if not verify:
+            continue
+        subjects += 1
+        if not any(i > verify[0] and mapped.search(c) for i, c in body):
+            bad.append(f"{src}: {name} verifies a workload assertion and never maps it with "
+                       f".ForWorkload(<v>.Issuer, <v>.Subject), so the issuer that vouched is not part of the lookup")
+if subjects == 0:
+    print("FAIL: nothing under internal/api verifies a workload assertion, so rule 4 measured nothing", file=sys.stderr)
+    sys.exit(1)
+
+reg = [b for n, b in functions(pathlib.Path("internal/agents/agents.go")) if n == "ForWorkload"]
+if not reg:
+    print("FAIL: internal/agents has no ForWorkload, so rule 4 measured nothing", file=sys.stderr)
+    sys.exit(1)
+lines = [c for _, c in reg[0]]
+if not any(re.search(r"byWorkload\[\[2\]string\{iss, sub\}\]", c) for c in lines):
+    bad.append("internal/agents/agents.go: ForWorkload does not look the binding up keyed by both the issuer and the subject")
+for c in lines:
+    if re.search(r"byID\[(?!id\])", c):
+        bad.append("internal/agents/agents.go: ForWorkload reads byID with something other than the id a binding gave: " + c.strip())
+if bad:
+    print("FAIL:\n" + "\n".join(bad), file=sys.stderr)
+    sys.exit(1)
+PY2
+echo "agents: one reading in internal/config, used by the start and the reload; main reloads on its interval and on SIGHUP; a workload names only the agent bound to its issuer"

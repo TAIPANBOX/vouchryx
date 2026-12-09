@@ -152,7 +152,7 @@ fault "refusals: a success response moved" \
 # One case per signing function, so dropping the check from any one of the
 # three grants is caught, not only from the one a reader happens to look at.
 fault "issuance: the agent grant signs without asking the ban list" \
-  internal/api/agents.go 'if e, banned := s.Revs.Banned([]string{agent.ID}); banned {' 'if e, banned := (revoke.Entry{}), false; banned {' \
+  internal/api/agents.go 'if e, banned := s.Revs.Banned(cred.parties()); banned {' 'if e, banned := (revoke.Entry{}), false; banned {' \
   fail ./scripts/every-issuance-checks-the-ban.sh
 
 fault "issuance: the exchange signs without asking the ban list" \
@@ -176,8 +176,18 @@ fault_all_multi "issuance: no signing call is left to judge" \
 
 # And it must not fire on an edit that leaves every check in place.
 fault "issuance: an unrelated comment beside a ban check" \
-  internal/api/agents.go 'if e, banned := s.Revs.Banned([]string{agent.ID}); banned {' 'if e, banned := s.Revs.Banned([]string{agent.ID}); banned { // asked' \
+  internal/api/agents.go 'if e, banned := s.Revs.Banned(cred.parties()); banned {' 'if e, banned := s.Revs.Banned(cred.parties()); banned { // asked' \
   pass ./scripts/every-issuance-checks-the-ban.sh
+
+# The agent grant asks about every name its credential gives the agent
+# (invariant 34): a peer's own name for an agent bound here under another id.
+fault "issuance: the agent grant asks about this site's id alone" \
+  internal/api/agents.go 's.Revs.Banned(cred.parties())' 's.Revs.Banned([]string{agent.ID})' \
+  fail ./scripts/every-issuance-checks-the-ban.sh
+
+fault "issuance: the every-name rule has no agent grant to judge" \
+  internal/api/agents.go 'func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) {' 'func (s *Server) tokenAgentGrantRenamed(w http.ResponseWriter, r *http.Request) {' \
+  fail ./scripts/every-issuance-checks-the-ban.sh
 
 # A scoped revoke key is narrower only if every route that accepts it asks its
 # scope (invariant 30): one case per route, a check left only in a comment, no
@@ -329,6 +339,39 @@ fault "agents: main never reloads the agents" \
 fault "agents: ReloadAgents is gone" \
   internal/config/agentsfile.go 'func (c Config) ReloadAgents() (AgentReload, bool) {' 'func (c Config) reloadAgentsGone() (AgentReload, bool) {' \
   fail ./scripts/agents-have-one-reading.sh
+
+# Rule 4 (invariant 34): a verified workload names only the agent bound to the
+# issuer that verified it.
+fault "agents: the grant maps a workload by its subject alone" \
+  internal/api/agents.go 'a, ok := s.Cfg.Agents.ForWorkload(wl.Issuer, wl.Subject)' 'a, ok := s.Cfg.Agents.ForWorkload("", wl.Subject)' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: the workload mapping survives only as a comment" \
+  internal/api/agents.go 'a, ok := s.Cfg.Agents.ForWorkload(wl.Issuer, wl.Subject)' 'a, ok := agents.Agent{}, false // s.Cfg.Agents.ForWorkload(wl.Issuer, wl.Subject)' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: ForWorkload falls back to an agent enrolled here" \
+  internal/agents/agents.go 'id, ok := t.byWorkload[[2]string{iss, sub}]' 'id, ok := t.byWorkload[[2]string{iss, sub}]
+	if a, local := t.byID[sub]; !ok && local {
+		return a, true
+	}' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: ForWorkload is keyed without the issuer" \
+  internal/agents/agents.go 'id, ok := t.byWorkload[[2]string{iss, sub}]' 'id, ok := t.byWorkload[t.anyIssuer(sub)]' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: no workload verification is left to judge" \
+  internal/api/agents.go 'agents.VerifyWorkloadAssertion(assertion, find, s.now())' 'verifyGone(assertion, find, s.now())' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: ForWorkload is gone" \
+  internal/agents/agents.go 'func (r *Registry) ForWorkload(iss, sub string) (Agent, bool) {' 'func (r *Registry) forWorkloadGone(iss, sub string) (Agent, bool) {' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: a comment beside the workload mapping" \
+  internal/api/agents.go 'a, ok := s.Cfg.Agents.ForWorkload(wl.Issuer, wl.Subject)' 'a, ok := s.Cfg.Agents.ForWorkload(wl.Issuer, wl.Subject) // byID[sub] is never read' \
+  pass ./scripts/agents-have-one-reading.sh
 
 # The pattern must be alive: with the parse renamed there is nothing to judge.
 fault_all_multi "agents: the parse is renamed, so nothing is left to judge" \
