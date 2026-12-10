@@ -1024,13 +1024,13 @@ not a convenience.
     agent). A file that fails any of them, or is gone, leaves the enrolled list
     in force; the failure is logged once while it lasts and the recovery once,
     with a count and never an identity's key. A usable file REPLACES the list,
-    so removing a line removes the agent; a token it already holds lives out its
-    five minutes unless it is banned (invariant 25). The swap is
+    so removing a line removes the agent, and what it already holds is revoked
+    (invariant 35). The swap is
     `agents.Registry.Replace`: one atomic pointer to an immutable table, so every
     copy of the by-value `config.Config` sees the new list and a request reads
-    one whole list. An empty file is refused like a malformed one, because a
-    writer that truncated it first looks the same; the last agent is stopped
-    with a ban. Replace the file by rename.
+    one whole list. A file of no agents is a list like any other since
+    invariant 35; it used to be refused as malformed, which made the last
+    agent impossible to remove by the file. Replace the file by rename.
 
     A restart in keyryx mode still pauses issuance for the publish-ahead time:
     the working key lives in memory only (keyclient, and "Any path that reads a
@@ -1149,6 +1149,105 @@ not a convenience.
     `TestAnOrdinaryWorkloadTokenIsStillUnboundAndReusable`), held instead by
     the mutants that break them. Mutants in README "Testing". Scenarios:
     `features/peer-issuers.feature`)*
+
+35. **An agents file that names no agent enrols nobody, and an agent the file
+    no longer names loses every token it holds.** `@claude 2026-12-10`: the
+    design is this repository's, open to reversal, taken to close what the
+    stack-k8s run on AWS measured that day against v0.10.0: removing an agent's
+    line stopped new tokens after about 43 seconds (the 30 second reread plus
+    the ConfigMap's delivery), but a token it already held kept working until it
+    expired (14 of 14 calls answered 200, earlier 50 of 50 over 165 seconds);
+    and a file with its last agent removed was refused as naming no agent, so
+    the service kept every agent it held and quarantining the last agent by
+    the file silently did nothing.
+
+    **How an empty list is told apart from a broken one: by its lines.** Every
+    non-blank line of the table must be a whole agent line, or the table is
+    refused (invariant 33's discipline, unchanged), so a table is either
+    malformed or a list of N agents, N from zero up. Empty or blank lines only
+    is N = 0: `agents.ParseRegistry` returns a registry of no agents, the agents
+    file is taken, and the client_credentials grant refuses every agent with
+    `invalid_client`. A half-written line, a duplicate, an unconfigured cluster
+    or a bad mode still leaves the held list in force and removes nobody. A
+    writer that truncates the file in place can show a reader an empty or a
+    shorter list for a moment; that fails closed (agents refused and their
+    tokens revoked until the next reread), never open, and the cure is the one
+    invariant 33 already gives: replace the file by rename, as a ConfigMap does.
+    `VOUCHRYX_AGENTS` naming no agent still refuses the start: the variable is
+    not a live list, and leaving it unset is how its grant is closed. A file of
+    no agents is accepted at the start too, so a restart after a quarantine
+    does not crash-loop, and it counts as configuring agents for the trusted
+    issuers rule; the startup log says no agent is enrolled.
+
+    **A removed agent's tokens are revoked.** `config.ReloadAgents` names, in
+    `AgentReload.Removed`, every agent the replaced list enrolled and the new
+    one does not (`agents.Registry.Removed`), computed before the swap; a file
+    that cannot be used names nobody. `api.Server.ReloadAgents` is the only way
+    the file is read again, and it hands that list to `RevokeRemovedAgents`,
+    which puts a SUBJECT revocation per agent on the list the doors poll: issued
+    at or before this second, expiring after `config.MaxTTL` (the longest token
+    it could match), actor `vouchryx:VOUCHRYX_AGENTS_FILE` and a reason
+    (invariant 6), in the list before the store as `POST /v1/revoke` does
+    (invariant 17, a refused write leaves it in force and is logged as not
+    durable), and a `delegation_revoked` event filed under the agent. Because a
+    door asks the list about every party of a delegation's chain (agent-stack-go
+    `delegation.Verify`, tokenfuse's own consumer) and the exchange door asks
+    `RevokedAny` (invariant 14), the subject entry covers the agent's own token
+    AND every delegation naming it as an actor, without this service tracking a
+    single `jti`. It is a revocation, not a ban: an agent enrolled again gets a
+    token the entry does not cover from the next second (invariant 7). The log
+    names the removed agents and says whether a restart keeps the revocation.
+
+    **The timing, which the README states where an operator meets it.** New
+    tokens stop when the file is read again: every `VOUCHRYX_JWKS_RELOAD_SECONDS`
+    (default 30) or at once on SIGHUP, plus however long the file takes to
+    arrive (a ConfigMap's kubelet sync). Tokens already held stop at a door at
+    its next poll of `/v1/revocations` after that reread (tokenfuse's gateway:
+    `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 seconds; the same
+    run measured 9.5 to 10.8 seconds from a revocation to the first refusal).
+    What a removal does not reach: an agent removed while the service was down
+    (a start has no memory of who was enrolled before; ban it, invariant 25),
+    and a line whose credential changed under the same agent id (that is the
+    same agent, re-keyed; revoke it explicitly). Without
+    `VOUCHRYX_REVOCATIONS_PATH` a restart forgets the revocation (README Limits).
+    *(gate: `scripts/agents-have-one-reading.sh` rule 5, nothing outside
+    internal/config calls a Config's `ReloadAgents` except
+    `api.Server.ReloadAgents`, which hands `<r>.Removed` to
+    `RevokeRemovedAgents`; five new cases in `gates-have-teeth.sh` (main
+    reloading around the server, the revocation dropped, left only in a
+    comment, the server reload gone, and a non-fault), beside the existing
+    "never reloads" case, now aimed at the server's reload). Tests: `TestATableWithNoAgentLineIsARegistryThatAuthenticatesNobody`,
+    `TestAMalformedLineIsStillRefusedWhereNoLineIsNot`,
+    `TestReplacingWithARegistryOfNoAgentsEnrolsNobody`,
+    `TestIDsListsEveryEnrolledAgentSorted`,
+    `TestRemovedNamesWhatTheNextTableNoLongerHolds` (`internal/agents`);
+    `TestAnAgentsFileWithNoAgentStartsAndEnrolsNobody`,
+    `TestTheVariableNamingNoAgentStillRefusesToStart`,
+    `TestRemovingTheLastAgentFromTheFileEnrolsNobodyAndNamesIt`,
+    `TestAReloadNamesExactlyTheAgentsItRemoved`,
+    `TestAFileThatCannotBeUsedRemovesNobody` (`internal/config`);
+    `TestAnAgentRemovedFromTheRegistryHasEveryLiveTokenRevoked` (a token issued
+    before the removal, accepted by agent-stack-go's consumer of the public list
+    and refused by it after), `TestADelegationNamingARemovedAgentInItsChainIsRefusedToo`,
+    `TestARemovalRevocationCarriesAnActorAndAReasonToTheStoreAndTheRecord`,
+    `TestARemovalTheDiskRefusedStaysInForceAndSaysSo`,
+    `TestRemovingEveryAgentRevokesEveryAgentsTokens`,
+    `TestAnAgentEnrolledAgainAfterItsRemovalGetsAWorkingToken`,
+    `TestRemovingNobodyRevokesNothing` (`internal/api`);
+    `TestAPassThatRemovesAnAgentRevokesWhatItHoldsAndSaysSo`,
+    `TestTheStartupLogSaysAnAgentsFileEnrolsNoAgent` (`cmd/vouchryx`);
+    `TestARemovedAgentLosesItsLiveTokenInTheRealBinary` (`internal/manifest`,
+    the built binary, real SIGHUPs, red on the unfixed binary: the scanner's
+    removal was never revoked). The unit tests were red first as a build
+    failure. Mutants, each caught by a named test: the empty table refused
+    again, the variable allowed to name no agent, the server reload skipping
+    the revocation, `Removed` reporting nothing, `Removed` computed after the
+    swap, the entry strictly before the second, the entry turned into a ban
+    (issued_before in the future), the store write skipped, an entry expiring
+    at once, the event filed under nobody, `Replace` ignoring a list of no
+    agents, no actor or reason, a refused write called durable, only the first
+    removed agent revoked, the list never taking the entry. Scenarios:
+    `features/agent-credentials.feature`)*
 
 ## Distribution
 

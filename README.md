@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-534-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-566-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -185,9 +185,9 @@ gh attestation verify oci://ghcr.io/taipanbox/vouchryx:v0.10.0 -R TAIPANBOX/vouc
 ## Configuration
 
 Three values are required: `VOUCHRYX_ISSUER`, `VOUCHRYX_SIGNING_KEY` and
-`VOUCHRYX_TRUSTED_ISSUERS`, the last one unless `VOUCHRYX_AGENTS` or
-`VOUCHRYX_AGENTS_FILE` enrols at least one agent (a service for agents alone has no human identity provider to
-trust). A missing or malformed one aborts the start. Every
+`VOUCHRYX_TRUSTED_ISSUERS`, the last one unless `VOUCHRYX_AGENTS` enrols at
+least one agent or `VOUCHRYX_AGENTS_FILE` is set, even to a file of no agents (a
+service for agents alone has no human identity provider to trust). A missing or malformed one aborts the start. Every
 other value is optional and is listed below with its default. The Cross App
 Access grant is closed unless `VOUCHRYX_CLIENTS` is set, and while
 `VOUCHRYX_XAA_REQUIRE_DPOP` is `false` (the default) that grant accepts a bearer
@@ -263,7 +263,10 @@ VOUCHRYX_AGENTS_FILE      the same table in a file, read again while this runs
                           invariant 33). Not with VOUCHRYX_AGENTS. A regular file
                           of at most 1 MiB that neither group nor others can
                           write; a file that cannot be used keeps the agents
-                          already enrolled and is logged once
+                          already enrolled and is logged once. A file of no
+                          agents (empty, or blank lines only) enrols nobody,
+                          and an agent the file no longer names has every
+                          token it holds revoked (invariant 35)
 VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path` per cluster whose projected
                           service-account tokens prove which agent is asking;
                           required for every issuer VOUCHRYX_AGENTS or the
@@ -564,10 +567,29 @@ stay enrolled. The agents already enrolled are never refused while the list is
 replaced. A restart is what this avoids: in keyryx mode a new process asks for
 a new working key, and Keyryx starts it `KEYRYX_PUBLISH_AHEAD` later (2 minutes
 in stack-single's compose), so no agent got a token for 2 min 10 s when enrolling
-took a restart (home lab, 2026-12-05). Removing a line removes the agent; a
-token it already holds lives out its five minutes unless it is banned. An empty
-file is refused, so the last agent is stopped with a ban rather than by emptying
-the file.
+took a restart (home lab, 2026-12-05).
+
+**Removing a line removes the agent and ends the tokens it holds** (CLAUDE.md
+invariant 35). The reread that drops the agent also puts a subject revocation
+for it on `/v1/revocations`, as of that second, so its own token and every
+delegation naming it are refused at every door that polls the list; the log
+says `removed [agent://...]; every token they hold is revoked` and whether a
+restart keeps that (it does with `VOUCHRYX_REVOCATIONS_PATH`). Removing the last
+line works the same way: a file of no agents is a valid list that enrols
+nobody, and the grant then refuses every agent. Only a file that cannot be read
+in full (a half line, a duplicate, a bad mode) is refused, and then nobody is
+removed. Enrolling the agent again is an ordinary edit; the revocation does not
+become a ban.
+
+How long each half takes, for an operator timing a quarantine:
+
+| What stops | When | Measured on stack-k8s, 2026-12-10 |
+|---|---|---|
+| new tokens for the removed agent | at the next reread: every `VOUCHRYX_JWKS_RELOAD_SECONDS` (default 30 s) or at once on SIGHUP, plus the time the file takes to arrive (a ConfigMap's kubelet sync) | about 43 s from the ConfigMap edit |
+| tokens it already holds, at a door | that reread, plus the door's next poll of `/v1/revocations` (tokenfuse: `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 s) | 9.5 to 10.8 s from a revocation to the gateway's first refusal |
+
+To stop an agent at once, send the hang-up after the file lands, or revoke or
+ban it through `POST /v1/revoke`, which does not wait for a reread.
 
 **An agent at another site gets this site's token without the doors here
 trusting that site.** The doors keep one issuer each. The other site's vouchryx
@@ -702,7 +724,7 @@ line, both written every time.
 
 ## Testing
 
-406 tests. Tier T3: these are authorization decisions where a wrong answer is
+427 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
@@ -726,6 +748,17 @@ spent jti on a token for another agent of the same peer), and both
 `ForWorkload` faults, which `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`
 missed once the jti rule refused its cases first; its cases now carry a usable
 jti.
+
+**The removal of an agent (invariant 35) was planted with 15 faults, one at a
+time: all 15 were caught by a named test.** A table of no agents refused again,
+the variable allowed to name no agent, the server's reread skipping the
+revocation (caught by main's watcher test and the built binary), the removed
+agents never reported, reported only after the swap (always none), the entry
+dated a second before the removal, dated into the future (a ban), the store
+write skipped, an entry expiring at once, the event filed under nobody, the
+swap ignoring a list of no agents, the actor and reason dropped, a refused write
+called durable, only the first removed agent revoked, and the list never taking
+the entry.
 
 **The agents file (invariant 33) was planted with 19 faults, one at a time: 18
 were caught by a named test.** The registry's swap made a no-op and its nil
@@ -1025,6 +1058,18 @@ How this version works, and where each claim was run.
   grows a `typ` parameter.
 - **A ban without `VOUCHRYX_REVOCATIONS_PATH` is forgotten by a restart**, like
   every revocation there; the answer says so (`"durable": false`).
+- **A removal from the agents file is seen only by a running process.** A start
+  has no memory of who was enrolled before it, so an agent taken out of the
+  file while the service was down gets no revocation for the tokens it still
+  holds; ban it (`POST /v1/revoke` with `"ban": true`). A line whose credential
+  changed under the same agent id is the same agent re-keyed, not a removal, so
+  what it holds is revoked only when an operator revokes it. Without
+  `VOUCHRYX_REVOCATIONS_PATH` a restart forgets the removal's revocation, and the
+  log says so when it is written.
+- **A writer that truncates the agents file in place can be read mid-write.**
+  An empty or shorter list read that way is taken, so for one reread the agents
+  it misses are refused and their tokens revoked; that fails closed, and the next
+  reread enrols them again. Replace the file by rename, as a ConfigMap does.
 - **An enrolment key is readable by the agent process that holds it**, as any
   bootstrap credential is; what it buys is one credential per agent, usable
   only here, stopped at runtime by a ban. A workload token avoids the static

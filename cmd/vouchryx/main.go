@@ -28,7 +28,8 @@
 //	VOUCHRYX_XAA_REQUIRE_DPOP "true" or "false" (default), optional
 //	VOUCHRYX_ALLOWED_AUDIENCES audiences a token may be issued for, optional
 //	VOUCHRYX_AGENTS           agents issued their own credential, optional; unset closes client_credentials
-//	VOUCHRYX_AGENTS_FILE      the same table in a file, read again every VOUCHRYX_JWKS_RELOAD_SECONDS and on SIGHUP; not with VOUCHRYX_AGENTS
+//	VOUCHRYX_AGENTS_FILE      the same table in a file, read again every VOUCHRYX_JWKS_RELOAD_SECONDS and on SIGHUP; not with VOUCHRYX_AGENTS;
+//	                          a file of no agents enrols nobody, and a removed agent's tokens are revoked
 //	VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path` per cluster whose service-account tokens prove an agent
 package main
 

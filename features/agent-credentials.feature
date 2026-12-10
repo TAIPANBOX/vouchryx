@@ -275,12 +275,12 @@ Feature: An agent's own credential, and stopping an agent with one action
   # @test:TestAnAgentsFileThatCannotBeUsedLeavesTheEnrolledAgentsInForce
   Scenario: A malformed agents file is refused and the enrolled list stays
     Given a running service with an enrolled agent
-    When its agents file becomes malformed, empty, duplicated, writable by others, too large, gone, or binds an agent to an unconfigured cluster
+    When its agents file becomes malformed, duplicated, writable by others, too large, gone, or binds an agent to an unconfigured cluster
     Then the file is refused, the enrolled agent stays enrolled, the failure is said once, and the fixed file is taken and said once
 
   # @test:TestAnAgentsFileThatCannotBeUsedRefusesToStart
   Scenario: An agents file the service cannot use stops the start
-    Given an agents file that is malformed, empty, missing, writable by its group or others, a directory, too large, or binds an agent to an unconfigured cluster
+    Given an agents file that is malformed, missing, writable by its group or others, a directory, too large, or binds an agent to an unconfigured cluster
     When the configuration is read
     Then the start is refused, naming the variable and never an enrolment key
 
@@ -289,3 +289,87 @@ Feature: An agent's own credential, and stopping an agent with one action
     Given both the agents variable and the agents file are set
     When the configuration is read
     Then the start is refused, naming both
+
+  # Invariant 35: an agents file that names no agent stops every agent, and an
+  # agent taken out of the file loses the tokens it already holds, through the
+  # revocation list the doors poll. Measured on stack-k8s on 2026-12-10: a
+  # removed agent's token kept working until it expired, and taking the last
+  # agent out of the file was refused while every agent stayed enrolled.
+
+  # @test:TestRemovingTheLastAgentFromTheFileEnrolsNobodyAndNamesIt
+  Scenario: Taking the last agent out of the agents file enrols nobody
+    Given a running service whose agents file enrols one agent
+    When that agent's line is removed and the file is read again
+    Then no agent is enrolled, the reread names the agent it removed, and enrolling it again later is an ordinary change
+
+  # @test:TestAnAgentsFileWithNoAgentStartsAndEnrolsNobody
+  Scenario: A service restarted on an agents file of no agents comes up and enrols nobody
+    Given an agents file that is empty or holds only blank lines
+    When the service starts
+    Then it starts, enrols no agent, and keeps watching the file, so a restart after a quarantine does not crash-loop
+
+  # @test:TestTheVariableNamingNoAgentStillRefusesToStart
+  Scenario: The agents variable naming no agent is still a mistake
+    Given the agents variable set to blank lines
+    When the configuration is read
+    Then the start is refused, because leaving the variable unset is how its grant is closed
+
+  # @test:TestAMalformedLineIsStillRefusedWhereNoLineIsNot
+  Scenario: A malformed table is told apart from an empty one by its lines
+    Given a table with a half-written or malformed line, alone or beside good lines
+    When it is parsed
+    Then it is refused, so a broken file never reads as a shorter list or as no list
+
+  # @test:TestAFileThatCannotBeUsedRemovesNobody
+  Scenario: A file that cannot be used removes nobody
+    Given a running service whose agents file enrols two agents
+    When the file becomes malformed and is read again
+    Then nobody is named as removed and both agents stay enrolled
+
+  # @test:TestAnAgentRemovedFromTheRegistryHasEveryLiveTokenRevoked
+  Scenario: An agent taken out of the list loses the token it already holds
+    Given an enrolled agent holding a token that a door reading the public revocation list accepts
+    When the agent is taken out of the list
+    Then the same token is refused by that door and by the exchange here, the agent gets no new token, other agents are untouched, and the public list says nothing about who revoked or why
+
+  # @test:TestADelegationNamingARemovedAgentInItsChainIsRefusedToo
+  Scenario: A delegation naming the removed agent in its chain is refused too
+    Given a delegation from a person to an agent
+    When the agent is taken out of the list
+    Then a door asking the list about every party of the chain refuses the delegation
+
+  # @test:TestARemovalRevocationCarriesAnActorAndAReasonToTheStoreAndTheRecord
+  Scenario: The revocation a removal writes says who and why where the operator reads it
+    Given a service with a revocation store and an event stream
+    When an agent is taken out of the list
+    Then the store holds a subject revocation as of that second with an actor and a reason, outliving any token it could match, and the event stream records it as durable
+
+  # @test:TestARemovalTheDiskRefusedStaysInForceAndSaysSo
+  Scenario: A removal the disk refused stays in force and says so
+    Given a revocation store that refuses every write
+    When an agent is taken out of the list
+    Then its token is still refused, and the result says the revocation is not durable
+
+  # @test:TestRemovingEveryAgentRevokesEveryAgentsTokens
+  Scenario: Taking every agent out revokes what every agent holds
+    Given two enrolled agents holding tokens
+    When the list becomes one of no agents
+    Then both agents' tokens are refused and no agent gets a new one
+
+  # @test:TestAnAgentEnrolledAgainAfterItsRemovalGetsAWorkingToken
+  Scenario: Taking an agent out is not a ban
+    Given an agent taken out of the list and its tokens revoked
+    When it is enrolled again and asks a second later
+    Then the new token is not refused
+
+  # @test:TestAPassThatRemovesAnAgentRevokesWhatItHoldsAndSaysSo
+  Scenario: The watcher revokes through the server and says so by name
+    Given a service whose agents file enrols two agents and no revocation store
+    When one agent and then the last one are removed and each pass runs
+    Then each removed agent's tokens are revoked, the log names it, and the log says a restart forgets the revocation
+
+  # @test:TestARemovedAgentLosesItsLiveTokenInTheRealBinary
+  Scenario: The built binary revokes a removed agent's live token
+    Given the built binary with two agents enrolled from its agents file, each holding a token
+    When one agent is removed and the process is sent a hang-up, and then the file is emptied and it is sent another
+    Then the removed agent's token is refused by a door reading the public list while the other's is not, and after the file names no agent the last agent's token is refused and it gets no new one
