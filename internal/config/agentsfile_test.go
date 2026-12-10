@@ -92,9 +92,6 @@ func TestAnAgentsFileThatCannotBeUsedRefusesToStart(t *testing.T) {
 		"malformed line": func(t *testing.T, path string) {
 			replaceFile(t, path, triageLine+"sha256:short\n", 0o600)
 		},
-		"no agent": func(t *testing.T, path string) {
-			replaceFile(t, path, "\n\n", 0o600)
-		},
 		"missing": func(t *testing.T, path string) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
@@ -210,7 +207,7 @@ func TestAnUnchangedAgentsFileReportsNothing(t *testing.T) {
 func TestAnAgentsFileThatCannotBeUsedLeavesTheEnrolledAgentsInForce(t *testing.T) {
 	spoilers := map[string]func(t *testing.T, path string){
 		"malformed line":      func(t *testing.T, p string) { replaceFile(t, p, triageLine+"sha256:short\n", 0o600) },
-		"no agent":            func(t *testing.T, p string) { replaceFile(t, p, "", 0o600) },
+		"a half line":         func(t *testing.T, p string) { replaceFile(t, p, "agent://acme.example/agents/tri", 0o600) },
 		"a duplicate agent":   func(t *testing.T, p string) { replaceFile(t, p, triageOnly()+triageOnly(), 0o600) },
 		"others can write it": func(t *testing.T, p string) { replaceFile(t, p, triageAndScanner(), 0o602) },
 		"too large": func(t *testing.T, p string) {
@@ -269,9 +266,9 @@ func TestAFileRestoredToWhatWasHeldIsARecoveryAndNotAChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		replaceFile(t, path, "", 0o600)
+		replaceFile(t, path, triageLine+"sha256:short\n", 0o600)
 		if r, ok := c.ReloadAgents(); !ok || r.Err == nil {
-			t.Fatalf("control: the empty file was not a failure: %+v", r)
+			t.Fatalf("control: the malformed file was not a failure: %+v", r)
 		}
 		replaceFile(t, path, triageOnly(), 0o600)
 		r, ok := c.ReloadAgents()

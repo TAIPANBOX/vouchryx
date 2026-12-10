@@ -96,6 +96,8 @@ type Server struct {
 	// nil one, and no lazy-init-on-first-use exists to race under -race.
 	Replay     *xaa.ReplayCache
 	PeerReplay *xaa.ReplayCache
+	// Scaffold for the red run of #94.
+	EnrolledPath string
 	// Now is injected so every time-dependent behaviour is testable without
 	// sleeping. A test that has to sleep to prove an expiry is a test nobody
 	// runs.
