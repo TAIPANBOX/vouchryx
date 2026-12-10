@@ -1189,7 +1189,10 @@ not a convenience.
     it could match), actor `vouchryx:VOUCHRYX_AGENTS_FILE` and a reason
     (invariant 6), in the list before the store as `POST /v1/revoke` does
     (invariant 17, a refused write leaves it in force and is logged as not
-    durable), and a `delegation_revoked` event filed under the agent. Because a
+    durable), and a `delegation_revoked` event filed under the agent (the type
+    SPEC 6.2 registers for this service's revocations; `revoked_by:
+    agents_file` tells it apart from one an operator's key wrote, which says
+    `key:<id>`). Because a
     door asks the list about every party of a delegation's chain (agent-stack-go
     `delegation.Verify`, tokenfuse's own consumer) and the exchange door asks
     `RevokedAny` (invariant 14), the subject entry covers the agent's own token
@@ -1198,6 +1201,39 @@ not a convenience.
     token the entry does not cover from the next second (invariant 7). The log
     names the removed agents and says whether a restart keeps the revocation.
 
+    **A removal is never dropped silently.** A removal the list refuses (it is
+    full, `revoke.ErrListFull`) is kept pending as of the moment of the removal,
+    logged as not yet revoked, and tried again on every reread pass until the
+    list takes it, AS OF THAT MOMENT, never as of the retry (the log says so on
+    every pass, and the pass reports a store refusal the retry met): an agent enrolled
+    again in between loses what it held before the removal and keeps what it was
+    given after (invariant 7). An agent removed twice while pending keeps the
+    later moment, which covers the earlier. A pending removal older than
+    `config.MaxTTL` is given up and logged, because nothing it could match is
+    still valid. A removal the list took and the store refused is in force here
+    and forgotten by a restart, so it is kept for the record (below) and the
+    next start revokes it again; it is not retried in this process, because a
+    store that refused one write refuses every later one (invariant 17).
+
+    **A removal is not lost to a stop.** With `VOUCHRYX_REVOCATIONS_PATH` set,
+    the enrolled record (`<path>.enrolled`, `revoke.SaveEnrolled`: a temporary
+    file in the same directory, mode 600, synced, renamed) holds the agents
+    enrolled and every pending removal with its Unix second, the store-refused
+    ones included. It is written at
+    the start and by every pass that changes who is enrolled or what is pending.
+    `api.Server.ReconcileEnrolled`, run once at the start after the store opens,
+    revokes every agent the record enrols and the configuration does not (as of
+    the start) and every pending removal (as of its own moment), and a record it
+    cannot read in full refuses the start (invariant 8), because a guess would
+    revoke agents nobody removed or forget agents somebody did.
+
+    **The exchange door stamps a token with the instant it asked the list.**
+    `tokenExchange` reads the clock once, before the proof and the revocation
+    checks, and the token's `iat` and `exp` are that instant. Read again after
+    the checks, a token could be stamped a second after a revocation the checks
+    had not yet seen, and the at-or-before rule (invariant 7) would never cover
+    it.
+
     **The timing, which the README states where an operator meets it.** New
     tokens stop when the file is read again: every `VOUCHRYX_JWKS_RELOAD_SECONDS`
     (default 30) or at once on SIGHUP, plus however long the file takes to
@@ -1205,11 +1241,14 @@ not a convenience.
     its next poll of `/v1/revocations` after that reread (tokenfuse's gateway:
     `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 seconds; the same
     run measured 9.5 to 10.8 seconds from a revocation to the first refusal).
-    What a removal does not reach: an agent removed while the service was down
-    (a start has no memory of who was enrolled before; ban it, invariant 25),
-    and a line whose credential changed under the same agent id (that is the
-    same agent, re-keyed; revoke it explicitly). Without
-    `VOUCHRYX_REVOCATIONS_PATH` a restart forgets the revocation (README Limits).
+    What a removal does not reach: a line whose credential changed under the
+    same agent id (that is the same agent, re-keyed; revoke it explicitly); a
+    removal made while the service was down when there is no
+    `VOUCHRYX_REVOCATIONS_PATH` (no record to compare against; a restart also
+    forgets the revocation then; ban it, invariant 25); and a peer site, which
+    takes this site's token as an assertion within its five-minute life and does
+    not read this site's revocations (invariant 34; ban it at both sites). README
+    Limits says all three.
     *(gate: `scripts/agents-have-one-reading.sh` rule 5, nothing outside
     internal/config calls a Config's `ReloadAgents` except
     `api.Server.ReloadAgents`, which hands `<r>.Removed` to
@@ -1233,12 +1272,30 @@ not a convenience.
     `TestARemovalTheDiskRefusedStaysInForceAndSaysSo`,
     `TestRemovingEveryAgentRevokesEveryAgentsTokens`,
     `TestAnAgentEnrolledAgainAfterItsRemovalGetsAWorkingToken`,
-    `TestRemovingNobodyRevokesNothing` (`internal/api`);
+    `TestRemovingNobodyRevokesNothing`,
+    `TestAnExchangeIsStampedWithTheInstantItAskedTheRevocationList`,
+    `TestARemovalTheFullListRefusedIsRetriedUntilItTakes`,
+    `TestAPendingRemovalOfAnAgentEnrolledAgainIsRevokedAsOfTheRemoval`,
+    `TestAnAgentRemovedTwiceWhileTheListIsFullIsPendingAsOfTheLaterRemoval`,
+    `TestAPendingRemovalIsGivenUpOnceEveryTokenItCouldMatchHasExpired`,
+    `TestAPendingRemovalIsKeptInTheRecordAcrossARestart`,
+    `TestAPendingRemovalInTheRecordIsRevokedAtTheStartAsOfItsMoment`,
+    `TestAnAgentRemovedWhileTheServiceWasDownIsRevokedAtTheStart`,
+    `TestTheFirstStartRevokesNobodyAndRecordsWhoIsEnrolled`,
+    `TestAStartWithNoAgentsConfiguredRevokesEveryAgentRecorded`,
+    `TestAnEnrolledFileTheStartCannotReadRefusesIt`,
+    `TestARemovalTheStoreRefusedIsRevokedAgainByTheNextStart`,
+    `TestARereadWhoseRetryTheStoreRefusedSaysItIsNotDurable` (`internal/api`);
+    `TestTheEnrolledRecordRoundTripsAndLeavesNoTemporaryBehind`,
+    `TestAnEnrolledRecordThatCannotBeReadIsAnError` (`internal/revoke`);
     `TestAPassThatRemovesAnAgentRevokesWhatItHoldsAndSaysSo`,
-    `TestTheStartupLogSaysAnAgentsFileEnrolsNoAgent` (`cmd/vouchryx`);
+    `TestTheStartupLogSaysAnAgentsFileEnrolsNoAgent`,
+    `TestAnEnrolledRecordTheStartCannotReadRefusesIt`,
+    `TestAPassThatRemovesAnAgentWritesTheEnrolledRecord` (`cmd/vouchryx`);
     `TestARemovedAgentLosesItsLiveTokenInTheRealBinary` (`internal/manifest`,
     the built binary, real SIGHUPs, red on the unfixed binary: the scanner's
-    removal was never revoked). The unit tests were red first as a build
+    removal was never revoked), `TestAnAgentRemovedWhileTheBinaryWasDownLosesItsTokenAtTheStart`
+    (the built binary stopped, the line removed, started again). The unit tests were red first as a build
     failure. Mutants, each caught by a named test: the empty table refused
     again, the variable allowed to name no agent, the server reload skipping
     the revocation, `Removed` reporting nothing, `Removed` computed after the
@@ -1246,7 +1303,17 @@ not a convenience.
     (issued_before in the future), the store write skipped, an entry expiring
     at once, the event filed under nobody, `Replace` ignoring a list of no
     agents, no actor or reason, a refused write called durable, only the first
-    removed agent revoked, the list never taking the entry. Scenarios:
+    removed agent revoked, the list never taking the entry; and from the review
+    of #94: the exchange reading the clock again for `iat`, a refused removal
+    not kept pending, never retried, retried as of now, never given up, left out
+    of the record, a second removal keeping the earlier moment, the start
+    revoking nothing it recorded, forgetting the recorded pending removals,
+    restoring them as of now, never recording, main never reconciling, an
+    unreadable record read as none, a record naming a non-agent read, a pending
+    removal with no moment read, the record dropping its pending removals on
+    save, the reread never writing the record, a removal the store refused not
+    kept for the record or left out of it, and the start or the reread dropping
+    the retry's store failure (thirty-six in all, M1 to M36 in the PR). Scenarios:
     `features/agent-credentials.feature`)*
 
 ## Distribution

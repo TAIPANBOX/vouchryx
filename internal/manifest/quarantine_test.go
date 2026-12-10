@@ -203,3 +203,127 @@ func TestARemovedAgentLosesItsLiveTokenInTheRealBinary(t *testing.T) {
 		t.Fatalf("an enrolment key reached the log:\n%s", logs.String())
 	}
 }
+
+// The review of #94: a removal made while the service is down used to revoke
+// nothing, because the diff needed the previous list in memory. With a
+// revocation store the enrolled agents are kept beside it, and the start
+// revokes the agent the configuration no longer names.
+func TestAnAgentRemovedWhileTheBinaryWasDownLosesItsTokenAtTheStart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts processes")
+	}
+	_, r := load(t)
+	bin := filepath.Join(t.TempDir(), "vouchryx")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/vouchryx")
+	build.Dir = r
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building: %v\n%s", err, out)
+	}
+	const triage, triageKey = "agent://acme.example/agents/triage", "down-triage-key-0123456789"
+	const scanner, scannerKey = "agent://acme.example/agents/scanner", "down-scanner-key-0123456789"
+	line := func(id, key string) string {
+		sum := sha256.Sum256([]byte(key))
+		return id + "|agents|default|sha256:" + hex.EncodeToString(sum[:]) + "\n"
+	}
+	dir := t.TempDir()
+	agentsPath := filepath.Join(dir, "agents")
+	replace := func(body string) {
+		tmp := filepath.Join(dir, ".agents.tmp")
+		if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, agentsPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(line(triage, triageKey) + line(scanner, scannerKey))
+
+	full := workingEnvironment(t, r)
+	delete(full, "VOUCHRYX_TRUSTED_ISSUERS")
+	full["VOUCHRYX_AGENTS_FILE"] = agentsPath
+	full["VOUCHRYX_REVOCATIONS_PATH"] = filepath.Join(dir, "revocations.ndjson")
+	env := []string{}
+	for k, v := range full {
+		env = append(env, k+"="+v)
+	}
+	addr, issuer := full["VOUCHRYX_ADDR"], full["VOUCHRYX_ISSUER"]
+	start := func() (*exec.Cmd, *lockedLog, chan error) {
+		logs := &lockedLog{}
+		cmd := exec.Command(bin)
+		cmd.Env = env
+		cmd.Stderr = logs
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		exited := make(chan error, 1)
+		go func() { exited <- cmd.Wait() }()
+		if !waitFor(addr, 10*time.Second) {
+			t.Fatalf("the service never listened on %s:\n%s", addr, logs.String())
+		}
+		return cmd, logs, exited
+	}
+
+	cmd, _, exited := start()
+	holder, err := demo.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := demo.Proof(holder, "POST", issuer+"/v1/token", fmt.Sprintf("down-%d", time.Now().UnixNano()), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("POST", "http://"+addr+"/v1/token", strings.NewReader("grant_type=client_credentials"))
+	req.Header.Set("content-type", "application/x-www-form-urlencoded")
+	req.Header.Set("DPoP", proof)
+	req.SetBasicAuth(url.QueryEscape(scanner), url.QueryEscape(scannerKey))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the scanner got %d", resp.StatusCode)
+	}
+	raw, _ := base64.RawURLEncoding.DecodeString(strings.Split(body.AccessToken, ".")[1])
+	var c struct {
+		JTI string  `json:"jti"`
+		Iat float64 `json:"iat"`
+	}
+	_ = json.Unmarshal(raw, &c)
+
+	// Stopped hard, the scanner taken out while nothing runs, started again.
+	_ = cmd.Process.Kill()
+	<-exited
+	replace(line(triage, triageKey))
+	cmd, logs, exited := start()
+	defer func() { _ = cmd.Process.Kill(); <-exited }()
+
+	list, err := http.Get("http://" + addr + "/v1/revocations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listRaw, _ := io.ReadAll(list.Body)
+	_ = list.Body.Close()
+	snap, err := delegation.ParseSnapshot(listRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revs := delegation.NewRevocations(time.Minute, delegation.FailClosed)
+	if err := revs.Install(snap, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !revs.Check(c.JTI, scanner, int64(c.Iat), time.Now()).Revoked {
+		t.Fatalf("the token of an agent removed while the service was down is not refused after the start:\n%s\n%s",
+			listRaw, logs.String())
+	}
+	if revs.Check("other", triage, int64(c.Iat), time.Now()).Revoked {
+		t.Fatal("the start revoked an agent that is still enrolled")
+	}
+	if !strings.Contains(logs.String(), "removed ["+scanner+"]; every token they hold is revoked") {
+		t.Fatalf("the start did not say it revoked the removed agent:\n%s", logs.String())
+	}
+}

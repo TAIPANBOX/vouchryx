@@ -661,3 +661,59 @@ func TestTheStartupLogSaysAnAgentsFileEnrolsNoAgent(t *testing.T) {
 		t.Fatalf("the startup log does not say no agent is enrolled:\n%s", logs)
 	}
 }
+
+// The enrolled record beside the store (invariant 35) is read before the
+// service answers; one the start cannot read refuses it, like an unreadable
+// store, because a guess would revoke agents nobody removed or forget ones
+// somebody did.
+func TestAnEnrolledRecordTheStartCannotReadRefusesIt(t *testing.T) {
+	agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
+	store := filepath.Join(t.TempDir(), "revocations.ndjson")
+	t.Setenv("VOUCHRYX_REVOCATIONS_PATH", store)
+	if err := os.WriteFile(store+".enrolled", []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	captureLog(t)
+	var stderr bytes.Buffer
+	if code := run(&stderr, func(*http.Server) error { return nil }); code != 2 {
+		t.Fatalf("an unreadable enrolled record started the service (%d)", code)
+	}
+	if !strings.Contains(stderr.String(), store+".enrolled") {
+		t.Fatalf("the refusal does not name the record: %s", stderr.String())
+	}
+	// The control: with the record gone, the same environment starts and writes it.
+	if err := os.Remove(store + ".enrolled"); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(&bytes.Buffer{}, func(*http.Server) error { return nil }); code != 0 {
+		t.Fatalf("control: the start with no record failed (%d)", code)
+	}
+	if _, err := os.Stat(store + ".enrolled"); err != nil {
+		t.Fatalf("the start did not write the enrolled record: %v", err)
+	}
+}
+
+// Every pass that changes who is enrolled writes the enrolled record, so a
+// crash right after a removal still revokes it at the next start.
+func TestAPassThatRemovesAnAgentWritesTheEnrolledRecord(t *testing.T) {
+	both := agentLine(triageAgent, "triage-key-0123456789") + agentLine(scannerAgent, "scanner-key-0123456789")
+	path := agentsFileEnv(t, both)
+	captureLog(t)
+	cfg, err := config.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := serverFor(cfg)
+	srv.EnrolledPath = filepath.Join(t.TempDir(), "revocations.ndjson.enrolled")
+	if _, err := srv.ReconcileEnrolled(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(agentLine(triageAgent, "triage-key-0123456789")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logReloads(srv)
+	held, found, err := revoke.LoadEnrolled(srv.EnrolledPath)
+	if err != nil || !found || len(held.Enrolled) != 1 || held.Enrolled[0] != triageAgent {
+		t.Fatalf("after the removal the record holds %v (%v, %v), want the triage agent alone", held, found, err)
+	}
+}

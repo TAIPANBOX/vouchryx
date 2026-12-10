@@ -373,3 +373,110 @@ Feature: An agent's own credential, and stopping an agent with one action
     Given the built binary with two agents enrolled from its agents file, each holding a token
     When one agent is removed and the process is sent a hang-up, and then the file is emptied and it is sent another
     Then the removed agent's token is refused by a door reading the public list while the other's is not, and after the file names no agent the last agent's token is refused and it gets no new one
+
+  # A removal is never dropped silently and is not lost to a stop (the review of
+  # the change above): a full revocation list, a restart, or a removal made
+  # while the service was down each used to leave a removed agent's tokens
+  # working until they expired.
+
+  # @test:TestARemovalTheFullListRefusedIsRetriedUntilItTakes
+  Scenario: A removal the full revocation list refused is retried until it takes
+    Given a revocation list filled to its ceiling
+    When an agent is removed and the list refuses its revocation
+    Then every pass tries the removal again and says it is not revoked yet, and once the list has room the agent's tokens are refused
+
+  # @test:TestAPendingRemovalOfAnAgentEnrolledAgainIsRevokedAsOfTheRemoval
+  Scenario: An agent enrolled again before its removal was written still loses what it held
+    Given an agent whose removal the full list refused
+    When the agent is enrolled again and the list later takes the removal
+    Then a token it held at the removal is refused and a token given after it came back is not
+
+  # @test:TestAnAgentRemovedTwiceWhileTheListIsFullIsPendingAsOfTheLaterRemoval
+  Scenario: An agent removed twice while the list is full is pending as of the later removal
+    Given an agent removed while the list is full, enrolled again, and removed again
+    When the enrolled record is written
+    Then the removal it holds is dated at the second removal, which covers the first
+
+  # @test:TestAPendingRemovalIsGivenUpOnceEveryTokenItCouldMatchHasExpired
+  Scenario: A pending removal is given up once nothing it could match is still valid
+    Given a removal the list refused
+    When the longest token lifetime has passed since the removal
+    Then the removal is given up, said once, and no longer pending
+
+  # @test:TestAPendingRemovalIsKeptInTheRecordAcrossARestart
+  Scenario: A pending removal is kept in the enrolled record with its moment
+    Given a removal the full list refused
+    When the enrolled record is written
+    Then the record enrols only the agents enrolled now and holds the removal with the second it was made
+
+  # @test:TestAPendingRemovalInTheRecordIsRevokedAtTheStartAsOfItsMoment
+  Scenario: A start revokes a recorded pending removal as of its own moment
+    Given an enrolled record holding a pending removal from ten minutes ago, for an agent enrolled again since
+    When the service starts
+    Then a token held at the removal is refused, a token given after it is not, and the record no longer holds the removal
+
+  # @test:TestARemovalTheStoreRefusedIsRevokedAgainByTheNextStart
+  Scenario: A removal the store refused is revoked again by the next start
+    Given a removal the list took and the revocation store refused
+    When the service starts again with a fresh list
+    Then the record still held the removal, the start revokes it again and says the store refused it, and the agent's token is refused
+
+  # @test:TestAnAgentRemovedWhileTheServiceWasDownIsRevokedAtTheStart
+  Scenario: An agent removed while the service was down loses its tokens at the start
+    Given an enrolled record naming two agents and a configuration that enrols one
+    When the service starts
+    Then the agent missing from the configuration is revoked and the record names the agent enrolled now
+
+  # @test:TestTheFirstStartRevokesNobodyAndRecordsWhoIsEnrolled
+  Scenario: The first start revokes nobody
+    Given a revocation store with no enrolled record beside it
+    When the service starts
+    Then nobody is revoked and the record names every agent enrolled
+
+  # @test:TestAStartWithNoAgentsConfiguredRevokesEveryAgentRecorded
+  Scenario: A start with no agents configured revokes every agent recorded
+    Given an enrolled record naming two agents and no agents configured
+    When the service starts
+    Then both agents are revoked
+
+  # @test:TestAnEnrolledFileTheStartCannotReadRefusesIt
+  Scenario: An enrolled record the start cannot read refuses the start
+    Given an enrolled record that is not the record's form
+    When the service starts
+    Then the start is refused, naming the record
+
+  # @test:TestTheEnrolledRecordRoundTripsAndLeavesNoTemporaryBehind
+  Scenario: The enrolled record is written whole by rename and read back as written
+    Given a record of agents and pending removals
+    When it is written and read back
+    Then it reads back sorted with its moments, an empty record is a list of no agents, nothing temporary is left, and only the owner can read it
+
+  # @test:TestAnEnrolledRecordThatCannotBeReadIsAnError
+  Scenario: An enrolled record that cannot be read in full is an error
+    Given a record that is not JSON, names no list, has an unknown member, names a non-agent, or holds a pending removal with no moment
+    When it is read
+    Then reading it fails
+
+  # @test:TestAnEnrolledRecordTheStartCannotReadRefusesIt
+  Scenario: The process refuses to start on an enrolled record it cannot read
+    Given a revocation store with an unreadable enrolled record beside it
+    When the process starts
+    Then it refuses to start and says why
+
+  # @test:TestAPassThatRemovesAnAgentWritesTheEnrolledRecord
+  Scenario: A reread that removes an agent writes the enrolled record
+    Given a running service enrolling two agents from its agents file
+    When one line is removed and the file is read again
+    Then the enrolled record names the agent still enrolled
+
+  # @test:TestAnAgentRemovedWhileTheBinaryWasDownLosesItsTokenAtTheStart
+  Scenario: The built binary revokes an agent removed while it was stopped
+    Given the built binary with a revocation store and two agents, each holding a token
+    When the binary is stopped, one agent's line is removed, and it is started again
+    Then that agent's token is refused by a door reading the public list and the other's is not
+
+  # @test:TestARereadWhoseRetryTheStoreRefusedSaysItIsNotDurable
+  Scenario: A reread whose retry the store refused says it is not durable
+    Given a removal the full list refused, and a revocation store that now refuses writes
+    When the list has room and the agents file is read again
+    Then the reread revokes the removal and says the store refused it

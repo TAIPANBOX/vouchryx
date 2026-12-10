@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-566-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-595-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -581,12 +581,31 @@ in full (a half line, a duplicate, a bad mode) is refused, and then nobody is
 removed. Enrolling the agent again is an ordinary edit; the revocation does not
 become a ban.
 
+**A removal is not lost to a restart or to a full list.** With
+`VOUCHRYX_REVOCATIONS_PATH` set, the agents enrolled are kept beside the store
+(`<path>.enrolled`, written by rename), so a start revokes every agent that
+record names and the configuration no longer enrols, including one taken out of
+the file while the service was down. A start that cannot read the record in full
+refuses to start rather than guess. When the revocation list is full and refuses
+a removal, the removal stays pending: every reread tries it again and says so in
+the log until the list takes it, and the record keeps it with its moment, so a
+restart in between still revokes it. A removal the list took and the store
+refused is in force in this process and kept in the record the same way, so the
+next start revokes it again. A retry is dated at the removal, never at
+the retry: an agent enrolled again in the meantime keeps the tokens it was given
+after it came back and loses the ones it held before. A removal still pending
+when every token it could match has expired (an hour) is given up, and the log
+says so.
+
 How long each half takes, for an operator timing a quarantine:
 
 | What stops | When | Measured on stack-k8s, 2026-12-10 |
 |---|---|---|
 | new tokens for the removed agent | at the next reread: every `VOUCHRYX_JWKS_RELOAD_SECONDS` (default 30 s) or at once on SIGHUP, plus the time the file takes to arrive (a ConfigMap's kubelet sync) | about 43 s from the ConfigMap edit |
 | tokens it already holds, at a door | that reread, plus the door's next poll of `/v1/revocations` (tokenfuse: `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 s) | 9.5 to 10.8 s from a revocation to the gateway's first refusal |
+| an agent removed while the service was down | at the start, from the enrolled record beside the store; then the door's next poll | |
+| a line whose credential changed under the same agent id | never: that is the same agent re-keyed, not a removal; revoke what it holds through `POST /v1/revoke` | |
+| this site's token, used as a peer assertion at another site | not here: that site takes it only once and only while it lives (five minutes); ban the agent there too | |
 
 To stop an agent at once, send the hang-up after the file lands, or revoke or
 ban it through `POST /v1/revoke`, which does not wait for a reread.
@@ -724,7 +743,7 @@ line, both written every time.
 
 ## Testing
 
-427 tests. Tier T3: these are authorization decisions where a wrong answer is
+445 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
@@ -749,8 +768,8 @@ spent jti on a token for another agent of the same peer), and both
 missed once the jti rule refused its cases first; its cases now carry a usable
 jti.
 
-**The removal of an agent (invariant 35) was planted with 15 faults, one at a
-time: all 15 were caught by a named test.** A table of no agents refused again,
+**The removal of an agent (invariant 35) was planted with 36 faults, one at a
+time: all 36 were caught by a named test.** A table of no agents refused again,
 the variable allowed to name no agent, the server's reread skipping the
 revocation (caught by main's watcher test and the built binary), the removed
 agents never reported, reported only after the swap (always none), the entry
@@ -758,7 +777,19 @@ dated a second before the removal, dated into the future (a ban), the store
 write skipped, an entry expiring at once, the event filed under nobody, the
 swap ignoring a list of no agents, the actor and reason dropped, a refused write
 called durable, only the first removed agent revoked, and the list never taking
-the entry.
+the entry. The review of that change added 21: the exchange reading the clock
+again for `iat` after its revocation checks; a removal the full list refused not
+kept pending, never retried, retried as of the retry instead of the removal,
+never given up, kept at the earlier of two removals, or left out of the enrolled
+record; the start revoking nothing it recorded, forgetting or re-dating the
+recorded pending removals, never recording, or never reconciling at all; an
+unreadable record, one naming a non-agent, or one with a pending removal of no
+moment read as valid; the record dropping its pending removals on save; the
+reread never writing it; a removal the store refused not kept for the record or
+left out of it; and the start or the reread dropping a store refusal its retry
+met. One survived its first run (the reread dropping the retry's store refusal)
+and is caught by `TestARereadWhoseRetryTheStoreRefusedSaysItIsNotDurable`, written
+for it.
 
 **The agents file (invariant 33) was planted with 19 faults, one at a time: 18
 were caught by a named test.** The registry's swap made a no-op and its nil
@@ -1058,14 +1089,18 @@ How this version works, and where each claim was run.
   grows a `typ` parameter.
 - **A ban without `VOUCHRYX_REVOCATIONS_PATH` is forgotten by a restart**, like
   every revocation there; the answer says so (`"durable": false`).
-- **A removal from the agents file is seen only by a running process.** A start
-  has no memory of who was enrolled before it, so an agent taken out of the
-  file while the service was down gets no revocation for the tokens it still
-  holds; ban it (`POST /v1/revoke` with `"ban": true`). A line whose credential
-  changed under the same agent id is the same agent re-keyed, not a removal, so
-  what it holds is revoked only when an operator revokes it. Without
-  `VOUCHRYX_REVOCATIONS_PATH` a restart forgets the removal's revocation, and the
-  log says so when it is written.
+- **A removal from the agents file is remembered only with a store.** Without
+  `VOUCHRYX_REVOCATIONS_PATH` there is no enrolled record, so an agent taken out
+  of the file while the service was down gets no revocation at the start, and a
+  restart forgets a removal's revocation; the startup log says both. Ban such an
+  agent (`POST /v1/revoke` with `"ban": true`). A line whose credential changed
+  under the same agent id is the same agent re-keyed, not a removal, so what it
+  holds is revoked only when an operator revokes it.
+- **A removal here does not reach a peer site.** A token this site issued to the
+  removed agent, presented at another site as a peer assertion (invariant 34),
+  is judged there: that site spends it once and only within its five-minute life,
+  and does not read this site's revocations. The cloud token it was exchanged
+  for lives its own five minutes. Ban the agent at both sites to stop it at once.
 - **A writer that truncates the agents file in place can be read mid-write.**
   An empty or shorter list read that way is taken, so for one reread the agents
   it misses are refused and their tokens revoked; that fails closed, and the next

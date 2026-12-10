@@ -120,9 +120,20 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		// the interface field would make `s.Store != nil` true and the first
 		// revocation would panic.
 		srv.Store = st
+		// The enrolled record beside the store (invariant 35): an agent taken
+		// out of the configuration while this was down is revoked before the
+		// first request is answered.
+		srv.EnrolledPath = revoke.EnrolledPath(cfg.RevocationsPath)
+		rec, err := srv.ReconcileEnrolled()
+		if err != nil {
+			fmt.Fprintf(stderr, "vouchryx: refusing to start: %v\n", err)
+			return 2
+		}
+		logRemovals(rec)
 	} else {
 		log.Printf("vouchryx: VOUCHRYX_REVOCATIONS_PATH is unset, so a restart forgets every revocation " +
-			"and a revoked token that has not expired works again")
+			"and a revoked token that has not expired works again, and an agent removed while this is down " +
+			"keeps the tokens it holds")
 	}
 	if cfg.EventsPath != "" {
 		w, err := event.NewWriter(cfg.EventsPath)
@@ -292,7 +303,15 @@ func logRemovals(r api.AgentsReload) {
 	}
 	for id, err := range r.Failed {
 		log.Printf("vouchryx: %s: removed %s, which gets no new token, but its live tokens could NOT be revoked "+
-			"and work until they expire: %v", config.AgentsFileVar, id, err)
+			"yet (%v); retried on every pass until the list takes it", config.AgentsFileVar, id, err)
+	}
+	for _, id := range r.Expired {
+		log.Printf("vouchryx: %s: gave up the pending removal of %s: every token it could hold has expired",
+			config.AgentsFileVar, id)
+	}
+	if r.RecordErr != nil {
+		log.Printf("vouchryx: the enrolled record could not be written, so a restart would not see this pass's "+
+			"removals; written again on the next pass: %v", r.RecordErr)
 	}
 }
 
