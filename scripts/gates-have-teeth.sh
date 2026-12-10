@@ -343,11 +343,11 @@ fault "agents: main reloads the agents file around the server" \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: the server reloads and never revokes what was removed" \
-  internal/api/quarantine.go '	out := s.RevokeRemovedAgents(r.Removed)' '	out := s.RevokeRemovedAgents(nil)' \
+  internal/api/quarantine.go '		out = s.RevokeRemovedAgents(r.Removed)' '		out = s.RevokeRemovedAgents(nil)' \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: the revocation survives only as a comment" \
-  internal/api/quarantine.go '	out := s.RevokeRemovedAgents(r.Removed)' '	out := AgentsReload{} // s.RevokeRemovedAgents(r.Removed)' \
+  internal/api/quarantine.go '		out = s.RevokeRemovedAgents(r.Removed)' '		out = AgentsReload{} // s.RevokeRemovedAgents(r.Removed)' \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: the server reload is gone" \
@@ -355,7 +355,7 @@ fault "agents: the server reload is gone" \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: a comment beside the server reload" \
-  internal/api/quarantine.go '	out := s.RevokeRemovedAgents(r.Removed)' '	out := s.RevokeRemovedAgents(r.Removed) // cfg.ReloadAgents() is never called alone' \
+  internal/api/quarantine.go '		out = s.RevokeRemovedAgents(r.Removed)' '		out = s.RevokeRemovedAgents(r.Removed) // cfg.ReloadAgents() is never called alone' \
   pass ./scripts/agents-have-one-reading.sh
 
 fault "agents: ReloadAgents is gone" \
