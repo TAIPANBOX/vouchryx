@@ -27,18 +27,31 @@ import (
 // beside the revocation store, and the start revokes every agent that file
 // names and the configuration no longer enrols.
 
-// fillList fills the list to its ceiling with entries that lapse two
-// wall-clock seconds on (one is too few: the fill itself can cross a second),
-// and returns that second.
-func fillList(t *testing.T, l *revoke.List) int64 {
+// fillList replaces the server's list with one filled to its ceiling by
+// entries that all lapse at one wall-clock second, and returns that second.
+// The list prunes on every Add, so a fill is quadratic and under -race takes
+// seconds: the lapse starts two seconds on and doubles until a fill finishes
+// with at least half of it to spare, so the list is still full when the test
+// asks it to take a removal.
+func fillList(t *testing.T, s *Server) int64 {
 	t.Helper()
-	lapse := time.Now().Unix() + 2
-	for i := 0; l.Add(revoke.Entry{JTI: "filler-" + itoa(i), Expires: lapse, Actor: "test", Reason: "fill"}) == nil; i++ {
-		if i > revoke.MaxEntries {
-			t.Fatal("the list never filled")
+	for d := int64(2); d <= 256; d *= 2 {
+		l := revoke.New()
+		lapse := time.Now().Unix() + d
+		full := false
+		for i := 0; i <= revoke.MaxEntries; i++ {
+			if l.Add(revoke.Entry{JTI: "filler-" + itoa(i), Expires: lapse, Actor: "test", Reason: "fill"}) != nil {
+				full = true
+				break
+			}
+		}
+		if full && lapse-time.Now().Unix() >= d/2 {
+			s.Revs = l
+			return lapse
 		}
 	}
-	return lapse
+	t.Fatal("the list never filled")
+	return 0
 }
 
 func itoa(i int) string {
@@ -56,7 +69,7 @@ func itoa(i int) string {
 func TestARemovalTheFullListRefusedIsRetriedUntilItTakes(t *testing.T) {
 	a := newAgentStand(t)
 	a.srv.Now = time.Now // the list prunes on the wall clock
-	lapse := fillList(t, a.srv.Revs)
+	lapse := fillList(t, a.srv)
 	a.srv.Cfg.Agents.Replace(withoutTriage(t))
 
 	removedAt := time.Now().Unix()
@@ -95,7 +108,7 @@ func TestARemovalTheFullListRefusedIsRetriedUntilItTakes(t *testing.T) {
 func TestAPendingRemovalOfAnAgentEnrolledAgainIsRevokedAsOfTheRemoval(t *testing.T) {
 	a := newAgentStand(t)
 	a.srv.Now = time.Now
-	lapse := fillList(t, a.srv.Revs)
+	lapse := fillList(t, a.srv)
 	removedAt := time.Now().Unix()
 	if got := a.srv.RevokeRemovedAgents([]string{triage}); len(got.Failed) != 1 {
 		t.Fatalf("control: the full list took the removal: %+v", got)
@@ -213,7 +226,7 @@ func TestAPendingRemovalIsKeptInTheRecordAcrossARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fillList(t, a.srv.Revs)
+	fillList(t, a.srv)
 	a.srv.Cfg.Agents.Replace(next)
 	removedAt := time.Now().Unix()
 	got := a.srv.RevokeRemovedAgents([]string{triage})
@@ -272,7 +285,7 @@ func TestAPendingRemovalInTheRecordIsRevokedAtTheStartAsOfItsMoment(t *testing.T
 func TestAPendingRemovalIsGivenUpOnceEveryTokenItCouldMatchHasExpired(t *testing.T) {
 	a := newAgentStand(t)
 	a.srv.Now = time.Now
-	fillList(t, a.srv.Revs)
+	fillList(t, a.srv)
 	a.srv.Cfg.Agents.Replace(withoutTriage(t))
 	a.srv.RevokeRemovedAgents([]string{triage})
 	later := time.Now().Add(config.MaxTTL + time.Second)
@@ -294,7 +307,7 @@ func TestAnAgentRemovedTwiceWhileTheListIsFullIsPendingAsOfTheLaterRemoval(t *te
 	a.srv.EnrolledPath = enrolledFile(t)
 	first := time.Now()
 	a.srv.Now = func() time.Time { return first }
-	fillList(t, a.srv.Revs)
+	fillList(t, a.srv)
 	a.srv.RevokeRemovedAgents([]string{triage})
 	second := first.Add(30 * time.Second)
 	a.srv.Now = func() time.Time { return second }
@@ -361,7 +374,7 @@ func TestARemovalTheStoreRefusedIsRevokedAgainByTheNextStart(t *testing.T) {
 func TestARereadWhoseRetryTheStoreRefusedSaysItIsNotDurable(t *testing.T) {
 	a := newAgentStand(t)
 	a.srv.Now = time.Now
-	lapse := fillList(t, a.srv.Revs)
+	lapse := fillList(t, a.srv)
 	a.srv.Cfg.Agents.Replace(withoutTriage(t))
 	if got := a.srv.RevokeRemovedAgents([]string{triage}); len(got.Failed) != 1 {
 		t.Fatalf("control: the full list took the removal: %+v", got)
