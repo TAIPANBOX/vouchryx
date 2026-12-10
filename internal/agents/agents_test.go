@@ -90,7 +90,7 @@ func TestAMalformedAgentsLineIsRefused(t *testing.T) {
 		"a workload issuer not a URL":    "agent://acme.example/agents/triage|agents|default|workload:k3s#" + saSub,
 		"a duplicate agent":              good + "\n" + good,
 		"one workload, two agents":       "agent://acme.example/agents/a|agents|default|workload:" + k8sIss + "#" + saSub + "\nagent://acme.example/agents/b|agents|default|workload:" + k8sIss + "#" + saSub,
-		"a table that names nobody":      "   \n  ",
+		"a half line":                    "agent://acme.example/agents/tri",
 		"a unit longer than 64":          "agent://acme.example/agents/triage|" + strings.Repeat("u", 65) + "|default|" + digestOf("k"),
 		"an org with a pipe smuggled in": "agent://acme.example/agents/triage|agents|de|fault|" + digestOf("k"),
 	} {
