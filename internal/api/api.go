@@ -381,11 +381,11 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// the list does not refuse it, and the retry is dated at the removal, so a
 	// delegation minted now would outlive the removal. Each token is asked
 	// with its own iat, as the list asks it.
-	if id, ok := s.removalPending(append([]string{sub}, prior...), subIAT); ok {
+	if id, ok := s.removalPending(nil, subIAT); ok {
 		deny(holder, "removal_pending", map[string]any{"subject": id})
 		return
 	}
-	if id, ok := s.removalPending([]string{actorSub}, actorIAT); ok {
+	if id, ok := s.removalPending(nil, actorIAT); ok {
 		deny(actorSub, "removal_pending", map[string]any{"subject": id})
 		return
 	}

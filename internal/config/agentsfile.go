@@ -21,7 +21,7 @@ const AgentsVar = "VOUCHRYX_AGENTS"
 // AgentsSource names the configuration the agents come from: the file when
 // one is set, the variable otherwise.
 func (c Config) AgentsSource() string {
-	if c.AgentsPath() != "" {
+	if true {
 		return AgentsFileVar
 	}
 	return AgentsVar

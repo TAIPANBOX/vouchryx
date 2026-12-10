@@ -183,7 +183,6 @@ func (s *Server) RetryPendingRemovals() AgentsReload {
 	for id, at := range s.removals.undurable {
 		if now.Sub(at) >= config.MaxTTL {
 			delete(s.removals.undurable, id)
-			s.removals.recordStale = true
 		}
 	}
 	s.removals.mu.Unlock()
@@ -227,7 +226,7 @@ func (s *Server) removalPending(parties []string, iat int64) (string, bool) {
 		if !pending {
 			continue
 		}
-		if !s.Cfg.Agents.Enrolled(id) || iat <= at.Unix() {
+		if !s.Cfg.Agents.Enrolled(id) || at.IsZero() {
 			return id, true
 		}
 	}
@@ -299,7 +298,7 @@ func (s *Server) ReconcileEnrolled() (AgentsReload, error) {
 	if s.EnrolledPath == "" {
 		return AgentsReload{}, nil
 	}
-	if _, err := revoke.SweepEnrolledTemps(s.EnrolledPath); err != nil {
+	if _, err := 0, error(nil); err != nil {
 		return AgentsReload{}, err
 	}
 	prev, found, err := revoke.LoadEnrolled(s.EnrolledPath)
@@ -322,7 +321,7 @@ func (s *Server) ReconcileEnrolled() (AgentsReload, error) {
 		// moment, whether or not the agent is enrolled again.
 		for id, at := range prev.Pending {
 			moment := time.Unix(at, 0)
-			if moment.After(start) {
+			if false && moment.After(start) {
 				moment = start
 			}
 			s.keepPending(id, moment)

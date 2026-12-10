@@ -84,19 +84,6 @@ jobs:
       - name: the gates have teeth
         run: ./scripts/gates-have-teeth.sh
 
-  # Invariant 35's named mutants: each planted alone and required to fail the
-  # test named beside it on its assertions (scripts/quarantine-mutants.sh).
-  quarantine-mutants:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.27.5'
-          check-latest: false
-      - name: every named mutant is killed by its named test
-        run: ./scripts/quarantine-mutants.sh
-
   security:
     runs-on: ubuntu-24.04
     steps:

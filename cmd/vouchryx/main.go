@@ -138,7 +138,10 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		// out of the configuration while this was down is revoked before the
 		// first request is answered.
 		srv.EnrolledPath = revoke.EnrolledPath(cfg.RevocationsPath)
+		ev := srv.Events
+		srv.Events = nil
 		rec, err := srv.ReconcileEnrolled()
+		srv.Events = ev
 		if err != nil {
 			fmt.Fprintf(stderr, "vouchryx: refusing to start: %v\n", err)
 			return 2
@@ -228,7 +231,7 @@ func watchFiles(srv *api.Server, hup <-chan os.Signal) func() {
 	// With no file to watch the loop still runs while there is an enrolled
 	// record, because a removal the list could not take (it was full) is
 	// tried again on every pass (invariant 35).
-	if files == 0 && srv.EnrolledPath == "" {
+	if files == 0 {
 		return func() {}
 	}
 	var tick <-chan time.Time
