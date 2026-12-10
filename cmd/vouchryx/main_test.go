@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -19,16 +20,25 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
+	"github.com/TAIPANBOX/vouchryx/internal/api"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/demo"
 	"github.com/TAIPANBOX/vouchryx/internal/keyryxtest"
+	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 	"github.com/TAIPANBOX/vouchryx/internal/signer"
 )
+
+// serverFor is the server main builds around a configuration, as far as the
+// watcher needs one: the list a removed agent's revocation goes on.
+func serverFor(cfg config.Config) *api.Server {
+	return &api.Server{Cfg: cfg, Revs: revoke.New(), Now: time.Now}
+}
 
 const (
 	ourIss = "https://vouchryx.acme.example"
@@ -195,7 +205,7 @@ func TestAConfiguredServiceServesItsKeyOnTheConfiguredAddressWithBoundedTimeouts
 	// An operator reads which build and which issuer from the first lines.
 	for _, want := range []string{"version dev", "issuing as " + ourIss, "trusting 1 issuer(s)",
 		"VOUCHRYX_REVOCATIONS_PATH is unset", "VOUCHRYX_EVENTS_PATH is unset",
-		"VOUCHRYX_CLIENTS is unset", "VOUCHRYX_AGENTS is unset", "re-reading 1 watched file(s) every 30s and on SIGHUP"} {
+		"VOUCHRYX_CLIENTS is unset", "VOUCHRYX_AGENTS is unset", "re-reading 1 watched file(s) and retrying any pending removal every 30s and on SIGHUP"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("the startup log does not say %q:\n%s", want, logs)
 		}
@@ -361,21 +371,21 @@ func TestEachReloadPassSaysWhatChangedFailedAndRecovered(t *testing.T) {
 	if err := demo.WriteJWKS(jwks, &other.PublicKey, "idp-2"); err != nil {
 		t.Fatal(err)
 	}
-	logReloads(cfg)
+	logReloads(serverFor(cfg))
 	if !strings.Contains(logs.String(), "changed in "+jwks+", now holding kids [idp-2]") {
 		t.Fatalf("a changed file was not reported:\n%s", logs)
 	}
 	if err := os.WriteFile(jwks, []byte("<html>bad gateway</html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logReloads(cfg)
+	logReloads(serverFor(cfg))
 	if !strings.Contains(logs.String(), "was not reloaded, the keys already held stay in force") {
 		t.Fatalf("a broken file was not reported:\n%s", logs)
 	}
 	if err := demo.WriteJWKS(jwks, &other.PublicKey, "idp-2"); err != nil {
 		t.Fatal(err)
 	}
-	logReloads(cfg)
+	logReloads(serverFor(cfg))
 	if !strings.Contains(logs.String(), "is usable again") {
 		t.Fatalf("a recovery was not reported:\n%s", logs)
 	}
@@ -384,7 +394,7 @@ func TestEachReloadPassSaysWhatChangedFailedAndRecovered(t *testing.T) {
 // With nothing to re-read, nothing is watched and nothing is said about it.
 func TestWithNoKeySetFilesNothingIsWatched(t *testing.T) {
 	logs := captureLog(t)
-	stop := watchFiles(config.Config{KeyReload: time.Second}, make(chan os.Signal))
+	stop := watchFiles(serverFor(config.Config{KeyReload: time.Second}), make(chan os.Signal))
 	defer stop()
 	if strings.Contains(logs.String(), "key set file") || strings.Contains(logs.String(), "re-reading") {
 		t.Fatalf("a config with no key set files started a watcher:\n%s", logs)
@@ -514,21 +524,21 @@ func TestEachReloadPassSaysWhatHappenedToTheAgentsFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(both), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logReloads(cfg)
+	logReloads(serverFor(cfg))
 	if !strings.Contains(logs.String(), "the enrolled agents changed in "+path+", now 2 agent(s)") {
 		t.Fatalf("a changed agents file was not reported:\n%s", logs)
 	}
 	if err := os.WriteFile(path, []byte("agent://acme.example/agents/triage|agents|default|sha256:short\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logReloads(cfg)
+	logReloads(serverFor(cfg))
 	if !strings.Contains(logs.String(), "was not reloaded, the agents already enrolled stay enrolled") {
 		t.Fatalf("a broken agents file was not reported:\n%s", logs)
 	}
 	if err := os.WriteFile(path, []byte(both), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logReloads(cfg)
+	logReloads(serverFor(cfg))
 	if !strings.Contains(logs.String(), "the agents file "+path+" is usable again") {
 		t.Fatalf("a recovery was not reported:\n%s", logs)
 	}
@@ -548,7 +558,7 @@ func TestAHangUpReadsTheAgentsFileAtOnceEvenWithTheIntervalOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	hup := make(chan os.Signal, 1)
-	stop := watchFiles(cfg, hup)
+	stop := watchFiles(serverFor(cfg), hup)
 	defer stop()
 	if err := os.WriteFile(path, []byte(agentLine(triageAgent, "triage-key-0123456789")+agentLine(scannerAgent, "scanner-key-0123456789")), 0o600); err != nil {
 		t.Fatal(err)
@@ -581,7 +591,7 @@ func TestTheIntervalReadsTheAgentsFileAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stop := watchFiles(cfg, make(chan os.Signal))
+	stop := watchFiles(serverFor(cfg), make(chan os.Signal))
 	defer stop()
 	if err := os.WriteFile(path, []byte(agentLine(triageAgent, "triage-key-0123456789")+agentLine(scannerAgent, "scanner-key-0123456789")), 0o600); err != nil {
 		t.Fatal(err)
@@ -595,5 +605,200 @@ func TestTheIntervalReadsTheAgentsFileAgain(t *testing.T) {
 			t.Fatal("the interval did not read the agents file again")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Invariant 35 from main's side: a pass that removes an agent revokes what it
+// holds, through the server, and says so by name; a pass that removes the last
+// agent enrols nobody and revokes it too. Before this, removing the last agent
+// was refused as "names no agent" and every agent stayed enrolled.
+func TestAPassThatRemovesAnAgentRevokesWhatItHoldsAndSaysSo(t *testing.T) {
+	both := agentLine(triageAgent, "triage-key-0123456789") + agentLine(scannerAgent, "scanner-key-0123456789")
+	path := agentsFileEnv(t, both)
+	logs := captureLog(t)
+	cfg, err := config.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := serverFor(cfg)
+	if err := os.WriteFile(path, []byte(agentLine(triageAgent, "triage-key-0123456789")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logReloads(srv)
+	if _, ok := srv.Revs.Revoked("", scannerAgent, time.Now().Unix(), time.Now()); !ok {
+		t.Fatalf("the removed scanner's tokens are not revoked:\n%s", logs)
+	}
+	if !strings.Contains(logs.String(), "removed ["+scannerAgent+"]; every token they held at their removal is revoked") {
+		t.Fatalf("the revocation of a removed agent was not said:\n%s", logs)
+	}
+	if !strings.Contains(logs.String(), "VOUCHRYX_REVOCATIONS_PATH is unset") {
+		t.Fatalf("the log does not say a restart forgets the revocation:\n%s", logs)
+	}
+
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logReloads(srv)
+	if !strings.Contains(logs.String(), "now 0 agent(s)") {
+		t.Fatalf("removing the last agent was not taken:\n%s", logs)
+	}
+	if _, ok := srv.Revs.Revoked("", triageAgent, time.Now().Unix(), time.Now()); !ok {
+		t.Fatalf("the last agent's tokens are not revoked:\n%s", logs)
+	}
+	if _, ok := cfg.Agents.AuthenticateSecret(triageAgent, "triage-key-0123456789"); ok {
+		t.Fatal("the last agent removed from the file still authenticates")
+	}
+}
+
+// A service that comes up on an agents file of no agents says so, because one
+// that issues no agent token looks healthy otherwise.
+func TestTheStartupLogSaysAnAgentsFileEnrolsNoAgent(t *testing.T) {
+	agentsFileEnv(t, "")
+	logs := captureLog(t)
+	code := run(&bytes.Buffer{}, func(*http.Server) error { return nil })
+	if code != 0 {
+		t.Fatalf("an agents file of no agents refused the start (%d):\n%s", code, logs)
+	}
+	if !strings.Contains(logs.String(), "enrols no agent, so the client_credentials grant refuses every agent") {
+		t.Fatalf("the startup log does not say no agent is enrolled:\n%s", logs)
+	}
+}
+
+// The enrolled record beside the store (invariant 35) is read before the
+// service answers; one the start cannot read refuses it, like an unreadable
+// store, because a guess would revoke agents nobody removed or forget ones
+// somebody did.
+func TestAnEnrolledRecordTheStartCannotReadRefusesIt(t *testing.T) {
+	agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
+	store := filepath.Join(t.TempDir(), "revocations.ndjson")
+	t.Setenv("VOUCHRYX_REVOCATIONS_PATH", store)
+	if err := os.WriteFile(store+".enrolled", []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	captureLog(t)
+	var stderr bytes.Buffer
+	if code := run(&stderr, func(*http.Server) error { return nil }); code != 2 {
+		t.Fatalf("an unreadable enrolled record started the service (%d)", code)
+	}
+	if !strings.Contains(stderr.String(), store+".enrolled") {
+		t.Fatalf("the refusal does not name the record: %s", stderr.String())
+	}
+	// The control: with the record gone, the same environment starts and writes it.
+	if err := os.Remove(store + ".enrolled"); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(&bytes.Buffer{}, func(*http.Server) error { return nil }); code != 0 {
+		t.Fatalf("control: the start with no record failed (%d)", code)
+	}
+	if _, err := os.Stat(store + ".enrolled"); err != nil {
+		t.Fatalf("the start did not write the enrolled record: %v", err)
+	}
+}
+
+// Every pass that changes who is enrolled writes the enrolled record, so a
+// crash right after a removal still revokes it at the next start.
+func TestAPassThatRemovesAnAgentWritesTheEnrolledRecord(t *testing.T) {
+	both := agentLine(triageAgent, "triage-key-0123456789") + agentLine(scannerAgent, "scanner-key-0123456789")
+	path := agentsFileEnv(t, both)
+	captureLog(t)
+	cfg, err := config.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := serverFor(cfg)
+	srv.EnrolledPath = filepath.Join(t.TempDir(), "revocations.ndjson.enrolled")
+	if _, err := srv.ReconcileEnrolled(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(agentLine(triageAgent, "triage-key-0123456789")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logReloads(srv)
+	held, found, err := revoke.LoadEnrolled(srv.EnrolledPath)
+	if err != nil || !found || len(held.Enrolled) != 1 || held.Enrolled[0] != triageAgent {
+		t.Fatalf("after the removal the record holds %v (%v, %v), want the triage agent alone", held, found, err)
+	}
+}
+
+// A removal found at the start (an agent the record enrols and the
+// configuration does not) reaches the event stream like any other: the events
+// writer is open before the start reconciles (invariant 35).
+func TestARemovalFoundAtTheStartIsOnTheEventStream(t *testing.T) {
+	agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
+	store := filepath.Join(t.TempDir(), "revocations.ndjson")
+	t.Setenv("VOUCHRYX_REVOCATIONS_PATH", store)
+	events := filepath.Join(t.TempDir(), "events.ndjson")
+	t.Setenv("VOUCHRYX_EVENTS_PATH", events)
+	if err := revoke.SaveEnrolled(store+".enrolled", revoke.EnrolledRecord{Enrolled: []string{triageAgent, scannerAgent}}); err != nil {
+		t.Fatal(err)
+	}
+	captureLog(t)
+	var stderr bytes.Buffer
+	if code := run(&stderr, func(*http.Server) error { return nil }); code != 0 {
+		t.Fatalf("the start failed (%d): %s", code, stderr.String())
+	}
+	raw, err := os.ReadFile(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.Contains(line, "delegation_revoked") && strings.Contains(line, scannerAgent) && strings.Contains(line, "agents_file") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the removal revoked at the start is not on the event stream: %q", raw)
+	}
+}
+
+// With no file to watch, a removal the list could not take is still tried
+// again: the loop runs while there is an enrolled record (invariant 35).
+func TestWithNoWatchedFileAPendingRemovalIsStillRetried(t *testing.T) {
+	fileModeEnv(t)
+	t.Setenv("VOUCHRYX_TRUSTED_ISSUERS", "")
+	_ = os.Unsetenv("VOUCHRYX_TRUSTED_ISSUERS")
+	t.Setenv("VOUCHRYX_AGENTS", strings.TrimSpace(agentLine(triageAgent, "triage-key-0123456789")))
+	t.Setenv("VOUCHRYX_JWKS_RELOAD_SECONDS", "0")
+	logs := captureLog(t)
+	cfg, err := config.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sec atomic.Int64
+	sec.Store(time.Now().Unix())
+	clock := func() time.Time { return time.Unix(sec.Load(), 0) }
+	srv := &api.Server{Cfg: cfg, Revs: revoke.NewWithClock(clock), Now: clock}
+	srv.EnrolledPath = filepath.Join(t.TempDir(), "revocations.ndjson.enrolled")
+	lapse := sec.Load() + 60
+	for i := 0; i < revoke.MaxEntries; i++ {
+		if err := srv.Revs.Add(revoke.Entry{JTI: fmt.Sprintf("filler-%d", i), Expires: lapse, Actor: "t", Reason: "fill"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := srv.RevokeRemovedAgents([]string{scannerAgent}); len(got.Failed) != 1 {
+		t.Fatalf("control: the full list took the removal: %+v", got)
+	}
+	sec.Store(lapse + 1)
+	hup := make(chan os.Signal, 1)
+	stop := watchFiles(srv, hup)
+	defer stop()
+	hup <- syscall.SIGHUP
+	deadline := time.Now().Add(5 * time.Second)
+	for len(srv.PendingRemovals()) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("with no watched file the pending removal was never retried:\n%s", logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A record the pass could not write is said, because a restart would then
+// miss that pass's removals.
+func TestARecordThatCouldNotBeWrittenIsSaid(t *testing.T) {
+	logs := captureLog(t)
+	logRemovals(api.AgentsReload{RecordErr: errors.New("no space left on device")})
+	if !strings.Contains(logs.String(), "enrolled record could not be written") || !strings.Contains(logs.String(), "no space left") {
+		t.Fatalf("a failed write of the enrolled record was not said:\n%s", logs)
 	}
 }

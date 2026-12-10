@@ -118,9 +118,9 @@ func (r *Registry) load() *table {
 
 // Replace makes next's table the one this registry answers from, for every
 // holder of this registry. The list is replaced, never merged, so an agent
-// missing from next is no longer enrolled. A nil registry stays closed and a
-// nil next changes nothing: neither is a way to open or empty a grant, and
-// ParseRegistry never returns a registry with no agent.
+// missing from next is no longer enrolled, and a next of no agents enrols
+// nobody (invariant 35). A nil registry stays closed and a nil next changes
+// nothing: a nil next is not a list, and neither is a way to open a grant.
 func (r *Registry) Replace(next *Registry) {
 	if r == nil || next == nil {
 		return
@@ -139,6 +139,13 @@ func (r *Registry) Replace(next *Registry) {
 // two agents, refuses the whole table: a second line silently shadowing the
 // first is an agent an operator believes is enrolled one way while it is
 // enrolled another (invariant 16's discipline, malformed is not well-formed).
+//
+// A table with no line at all (empty, or blank lines only) is a registry of no
+// agents, not an error (invariant 35): every non-blank line is an agent line
+// or the table is refused, so a malformed table and an empty one cannot be
+// mistaken for each other. Whether a source may name no agent is its caller's
+// rule: internal/config allows it for the agents file, the live list where
+// emptying it is how every agent is stopped, and refuses it for the variable.
 func ParseRegistry(spec string) (*Registry, error) {
 	r := &table{byID: map[string]Agent{}, byWorkload: map[[2]string]string{}}
 	for _, line := range splitLines(spec) {
@@ -193,9 +200,6 @@ func ParseRegistry(spec string) (*Registry, error) {
 		}
 		r.byID[id] = a
 	}
-	if len(r.byID) == 0 {
-		return nil, errors.New("VOUCHRYX_AGENTS names no agent")
-	}
 	reg := &Registry{}
 	reg.t.Store(r)
 	return reg, nil
@@ -245,6 +249,49 @@ func (r *Registry) Len() int {
 		return 0
 	}
 	return len(t.byID)
+}
+
+// Enrolled reports whether id is an agent the registry enrols now; false for a
+// nil registry.
+func (r *Registry) Enrolled(id string) bool {
+	t := r.load()
+	if t == nil {
+		return false
+	}
+	_, ok := t.byID[id]
+	return ok
+}
+
+// IDs lists every enrolled agent, sorted; nil for a nil registry.
+func (r *Registry) IDs() []string {
+	t := r.load()
+	if t == nil {
+		return nil
+	}
+	out := make([]string, 0, len(t.byID))
+	for id := range t.byID {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Removed lists, sorted, the agents this registry enrols that next does not:
+// the agents a Replace(next) would remove, whose live tokens the server then
+// revokes (invariant 35). Nil when nothing would be removed, and for a nil
+// registry or a nil next, neither of which Replace treats as a list.
+func (r *Registry) Removed(next *Registry) []string {
+	nt := next.load()
+	if r.load() == nil || nt == nil {
+		return nil
+	}
+	var out []string
+	for _, id := range r.IDs() {
+		if _, kept := nt.byID[id]; !kept {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // WorkloadIssuers lists the distinct issuers the registry binds an agent to,

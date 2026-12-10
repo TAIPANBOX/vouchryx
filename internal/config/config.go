@@ -349,10 +349,13 @@ func FromEnv() (Config, error) {
 	// for the exchange grant; making it invent an issuer would make it
 	// configure a trust it does not want. Without agents the rule is the one
 	// it always was: a service trusting nobody would issue nothing and look
-	// healthy (invariant 8).
+	// healthy (invariant 8). An agents file of no agents still counts: it is
+	// the quarantine state of a service for agents alone (invariant 35), and a
+	// restart that refused it would crash-loop until somebody enrolled an agent
+	// back, which is the opposite of what the operator asked for.
 	if len(trusted) == 0 && c.Agents == nil {
 		return c, errors.New(
-			"VOUCHRYX_TRUSTED_ISSUERS is required (unless VOUCHRYX_AGENTS or VOUCHRYX_AGENTS_FILE enrols at least one agent): " +
+			"VOUCHRYX_TRUSTED_ISSUERS is required (unless VOUCHRYX_AGENTS enrols at least one agent or VOUCHRYX_AGENTS_FILE is set): " +
 				"without one this service would exchange tokens it has no way to verify")
 	}
 	c.Trusted = trusted

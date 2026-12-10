@@ -539,3 +539,9 @@ Feature: A delegation that can be proved, and ended
     Given every combination of a subject token with or without a key and an agent credential with or without a key
     When each is presented by the holder of the keys it names
     Then a delegation is issued exactly when the agent credential names a key, and it is bound to that key
+
+  # @test:TestAnExchangeIsStampedWithTheInstantItAskedTheRevocationList
+  Scenario: An exchange is stamped with the instant it asked the revocation list
+    Given a clock that moves on by a second each time it is read
+    When a delegation is exchanged
+    Then the token's issued-at is the instant the exchange asked the revocation list, not a later reading

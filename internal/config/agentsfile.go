@@ -14,6 +14,19 @@ import (
 // while the service runs (invariant 33).
 const AgentsFileVar = "VOUCHRYX_AGENTS_FILE"
 
+// AgentsVar names the variable the agent registry is read from at start, the
+// other source of the same table.
+const AgentsVar = "VOUCHRYX_AGENTS"
+
+// AgentsSource names the configuration the agents come from: the file when
+// one is set, the variable otherwise.
+func (c Config) AgentsSource() string {
+	if c.AgentsPath() != "" {
+		return AgentsFileVar
+	}
+	return AgentsVar
+}
+
 // maxAgentsFile caps the agents file. A line is about two hundred bytes, so a
 // mebibyte is thousands of agents; past it the file is somebody else's.
 const maxAgentsFile = 1 << 20
@@ -44,6 +57,11 @@ type AgentReload struct {
 	Err error
 	// Recovered is true on the first good pass after a failure.
 	Recovered bool
+	// Removed names, sorted, the agents the replaced list enrolled and the new
+	// one does not: the server revokes every token they still hold (invariant
+	// 35). Empty unless Changed. Agent identities are not secret, and the
+	// revocation they lead to names them on the record anyway.
+	Removed []string
 }
 
 // readAgentsFile reads and checks the agents file: a regular file, at most
@@ -55,7 +73,7 @@ func readAgentsFile(path string) ([]byte, error) {
 	if fi, err := os.Stat(path); err == nil && !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s: %s is not a regular file", AgentsFileVar, path)
 	}
-	f, err := os.Open(path) // #nosec G304 -- operator-supplied path from the environment, read at startup and again by ReloadAgents
+	f, err := os.Open(path) // #nosec G304 -- operator-supplied path from the environment, read at startup and again by RereadAgents
 	if err != nil {
 		return nil, fmt.Errorf("%s: reading %s: %w", AgentsFileVar, path, err)
 	}
@@ -89,6 +107,14 @@ func (c Config) parseAgents(name, spec string) (*agents.Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	// A list of no agents is the agents file's own state, "no agent may get a
+	// token" (invariant 35): the file is the live list, and emptying it is how
+	// every agent is stopped at once. The variable is not a live list; leaving
+	// it unset is what closes its grant, so a value that names nobody is a
+	// mistake and refuses the start.
+	if reg.Len() == 0 && name != AgentsFileVar {
+		return nil, fmt.Errorf("%s names no agent; leave it unset to close the client_credentials grant", name)
+	}
 	// An agent bound to a cluster nobody configured could never prove itself,
 	// and an operator who wrote that line believes it can: refused, naming the
 	// issuer, the way an empty trusted audience is (invariant 22).
@@ -111,11 +137,15 @@ func (c Config) AgentsPath() string {
 	return c.agentsFile.path
 }
 
-// ReloadAgents reads the agents file again and, when it is usable and differs
-// from what is held, replaces the enrolled list in every copy of this Config.
+// RereadAgents reads the agents file again and, when it is usable and differs
+// from what is held, replaces the enrolled list in every copy of this Config,
+// and names the agents it removed. A usable file of no agents enrols nobody;
+// a file that cannot be used removes nobody (invariant 35). Revoking what the
+// removed agents hold is the server's half: call it through
+// api.Server.RereadAgents, never alone (scripts/agents-have-one-reading.sh).
 // The second result is false when there is nothing to say. Safe to call while
 // requests are served: the registry swaps one whole table.
-func (c Config) ReloadAgents() (AgentReload, bool) {
+func (c Config) RereadAgents() (AgentReload, bool) {
 	s := c.agentsFile
 	if s == nil {
 		return AgentReload{}, false
@@ -144,6 +174,7 @@ func (c Config) ReloadAgents() (AgentReload, bool) {
 		r.Agents = c.Agents.Len()
 		return r, recovered
 	}
+	r.Removed = c.Agents.Removed(reg)
 	c.Agents.Replace(reg)
 	s.raw = raw
 	r.Changed, r.Agents = true, reg.Len()

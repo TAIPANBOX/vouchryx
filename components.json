@@ -113,7 +113,7 @@
           "why": "optional because making it required would stop every existing bring-up; a KEYRYX variable set while the signer is file is refused by name, so a launcher cannot half-configure the other mode silently"
         },
         "trusted_issuers_conditional": {
-          "value": "required unless VOUCHRYX_AGENTS enrols at least one agent",
+          "value": "required unless VOUCHRYX_AGENTS enrols at least one agent or VOUCHRYX_AGENTS_FILE is set (a file of no agents included, CLAUDE.md invariant 35)",
           "why": "declared required above because it is required in every environment that does not enrol agents, which is the base one this manifest's tests start the binary in; a service issuing only agents' own credentials has no human identity provider to trust, and making it invent one would make it configure a trust it does not want (CLAUDE.md invariant 23). internal/config's TestTrustedIssuersAreOptionalOnlyWhenAgentsAreConfigured and internal/manifest's TestAnAgentIsStoppedAndLetBackAcrossARealRestart hold both halves."
         }
       }

@@ -96,6 +96,12 @@ type Server struct {
 	// nil one, and no lazy-init-on-first-use exists to race under -race.
 	Replay     *xaa.ReplayCache
 	PeerReplay *xaa.ReplayCache
+	// EnrolledPath is the enrolled record beside the revocation store
+	// (revoke.EnrolledPath), so a start revokes an agent removed while the
+	// service was down (invariant 35). Empty with no store.
+	EnrolledPath string
+	// removals holds the removals the list has not taken yet (invariant 35).
+	removals removals
 	// Now is injected so every time-dependent behaviour is testable without
 	// sleeping. A test that has to sleep to prove an expiry is a test nobody
 	// runs.
@@ -249,7 +255,12 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		deny("", "no_dpop_proof", nil)
 		return
 	}
-	thumb, err := s.Proofs.Check(proof, r.Method, s.expectedHTU(r), s.now())
+	// One reading of the clock for the whole exchange, taken before any check:
+	// the `iat` stamped below is the instant the revocation list was asked, so a
+	// removal or revocation that lands after the check covers the token issued
+	// (invariant 35; the agent grant and Cross App Access read it once already).
+	now := s.now()
+	thumb, err := s.Proofs.Check(proof, r.Method, s.expectedHTU(r), now)
 	if err != nil {
 		deny("", "bad_dpop_proof", map[string]any{"detail": err.Error()})
 		return
@@ -321,7 +332,7 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// epoch, which matches every subject entry naming it, fail closed.
 	subJTI, _ := subject["jti"].(string)
 	subIAT, _ := asUnix(subject["iat"])
-	if e, ok := s.Revs.RevokedAny(subJTI, append([]string{sub}, prior...), subIAT, s.now()); ok {
+	if e, ok := s.Revs.RevokedAny(subJTI, append([]string{sub}, prior...), subIAT, now); ok {
 		deny(holder, "subject_revoked", map[string]any{
 			"jti": e.JTI, "subject": e.Subject, "actor": e.Actor, "reason": e.Reason,
 		})
@@ -354,7 +365,7 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// asked with the empty id and the epoch, fail closed, invariant 14's rule.
 	actorJTI, _ := actor["jti"].(string)
 	actorIAT, _ := asUnix(actor["iat"])
-	if e, ok := s.Revs.RevokedAny(actorJTI, []string{actorSub}, actorIAT, s.now()); ok {
+	if e, ok := s.Revs.RevokedAny(actorJTI, []string{actorSub}, actorIAT, now); ok {
 		deny(actorSub, "actor_revoked", map[string]any{"jti": e.JTI, "subject": e.Subject, "actor": e.Actor, "reason": e.Reason})
 		return
 	}
@@ -364,6 +375,18 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// latter, and only this covers the former.
 	if e, ok := s.Revs.Banned(append(append([]string{sub}, prior...), actorSub)); ok {
 		deny(actorSub, "party_banned", map[string]any{"subject": e.Subject})
+		return
+	}
+	// Nor for an agent whose removal the list has not taken yet (invariant 35):
+	// the list does not refuse it, and the retry is dated at the removal, so a
+	// delegation minted now would outlive the removal. Each token is asked
+	// with its own iat, as the list asks it.
+	if id, ok := s.removalPending(append([]string{sub}, prior...), subIAT); ok {
+		deny(holder, "removal_pending", map[string]any{"subject": id})
+		return
+	}
+	if id, ok := s.removalPending([]string{actorSub}, actorIAT); ok {
+		deny(actorSub, "removal_pending", map[string]any{"subject": id})
 		return
 	}
 
@@ -414,7 +437,6 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := s.now()
 	jti, err := newJTI()
 	if err != nil {
 		// A 500 with nothing anywhere is the worst of the set: the caller is

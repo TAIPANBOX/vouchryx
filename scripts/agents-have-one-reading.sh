@@ -9,7 +9,7 @@
 #   1. nothing outside internal/config and internal/agents calls
 #      agents.ParseRegistry;
 #   2. inside internal/config it is called exactly once, in parseAgents, and
-#      ReloadAgents goes through parseAgents, so the start and the reload cannot
+#      RereadAgents goes through parseAgents, so the start and the reload cannot
 #      disagree about what a usable list is;
 #   3. cmd/vouchryx reloads the agents (ReloadAgents) and listens for SIGHUP, so
 #      enrolling an agent never needs the restart that, in keyryx mode, issued
@@ -21,7 +21,15 @@
 #      beside the subject, and Registry.ForWorkload looks the binding up keyed
 #      by both and reads byID only with the id that binding gave. So a peer
 #      site, or a cluster, names only an agent bound to IT: never one enrolled
-#      here by key, never one bound to another issuer.
+#      here by key, never one bound to another issuer;
+#   5. the agents file is read again only through the server, which revokes
+#      every token an agent it removed still holds (invariant 35): nothing
+#      outside internal/config calls a Config's RereadAgents, through any
+#      name and as a method value too, except
+#      api.Server.ReloadAgents, and that one hands what the reload removed to
+#      RevokeRemovedAgents. A reload that skipped the server would stop a
+#      removed agent's new tokens and leave the ones it holds working at every
+#      door until they expire, which is what stack-k8s measured on 2026-12-10.
 #
 # The subjects are discovered: every non-test Go file under cmd/ and internal/.
 # A comment naming a call is not a call.
@@ -56,13 +64,13 @@ if ! printf '%s' "$inside" | grep -q 'agents.ParseRegistry(spec)'; then
 fi
 
 reload=$(find internal/config -name '*.go' ! -name '*_test.go' -print0 | xargs -0 awk '
-  /^func \(c Config\) ReloadAgents\(/ { in_f=1; found=1 }
+  /^func \(c Config\) RereadAgents\(/ { in_f=1; found=1 }
   in_f { line=$0; sub(/\/\/.*$/, "", line); if (line ~ /c\.parseAgents\(/) calls=1 }
   in_f && /^}/ { in_f=0 }
   END { if (!found) print "missing"; else if (!calls) print "bypassed"; else print "ok" }')
 case "$reload" in
-  missing) echo "FAIL: internal/config has no ReloadAgents; the agents file is never read again" >&2; exit 1 ;;
-  bypassed) echo "FAIL: ReloadAgents does not go through parseAgents, so a reload can take a list the start would refuse" >&2; exit 1 ;;
+  missing) echo "FAIL: internal/config has no RereadAgents; the agents file is never read again" >&2; exit 1 ;;
+  bypassed) echo "FAIL: RereadAgents does not go through parseAgents, so a reload can take a list the start would refuse" >&2; exit 1 ;;
 esac
 
 outside=$(find cmd internal -name '*.go' ! -name '*_test.go' ! -path 'internal/config/*' ! -path 'internal/agents/*' | calls 'ParseRegistry[(]')
@@ -134,4 +142,53 @@ if bad:
     print("FAIL:\n" + "\n".join(bad), file=sys.stderr)
     sys.exit(1)
 PY2
-echo "agents: one reading in internal/config, used by the start and the reload; main reloads on its interval and on SIGHUP; a workload names only the agent bound to its issuer"
+python3 - <<'PY5'
+import re, sys, pathlib
+
+def code(line):
+    return line.split("//", 1)[0]
+
+def functions(path):
+    out, name, body = [], None, []
+    for i, line in enumerate(path.read_text().split("\n"), 1):
+        m = re.match(r"^func (?:\([^)]*\) )?([A-Za-z_][A-Za-z0-9_]*)", line)
+        if m:
+            if name:
+                out.append((name, body))
+            name, body = m.group(1), []
+            continue
+        if name:
+            body.append((i, code(line)))
+    if name:
+        out.append((name, body))
+    return out
+
+direct = re.compile(r"\.RereadAgents\b")
+bad, server_reload = [], None
+for root in ("cmd", "internal"):
+    for src in sorted(pathlib.Path(root).rglob("*.go")):
+        if src.name.endswith("_test.go") or src.parts[:2] == ("internal", "config"):
+            continue
+        for name, body in functions(src):
+            hits = [i for i, c in body if direct.search(c)]
+            if src.parts[:2] == ("internal", "api") and name == "ReloadAgents":
+                server_reload = (src, body)
+                continue
+            for i in hits:
+                bad.append(f"{src}:{i}: {name} reads the agents file again without the server, "
+                           f"so an agent it removes keeps every token it holds")
+if server_reload is None:
+    print("FAIL: internal/api has no Server.ReloadAgents, so rule 5 measured nothing", file=sys.stderr)
+    sys.exit(1)
+src, body = server_reload
+calls = [i for i, c in body if direct.search(c)]
+revokes = [i for i, c in body if re.search(r"RevokeRemovedAgents\(\s*\w+\.Removed\s*\)", c)]
+if not calls:
+    bad.append(f"{src}: Server.ReloadAgents does not read the agents file (Cfg.RereadAgents), so rule 5 measured nothing")
+elif not revokes or revokes[0] < calls[0]:
+    bad.append(f"{src}: Server.ReloadAgents never hands what the reload removed to RevokeRemovedAgents(<r>.Removed)")
+if bad:
+    print("FAIL:\n" + "\n".join(bad), file=sys.stderr)
+    sys.exit(1)
+PY5
+echo "agents: one reading in internal/config, used by the start and the reload; main reloads on its interval and on SIGHUP; a workload names only the agent bound to its issuer; a reload revokes what a removed agent holds"
