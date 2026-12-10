@@ -143,7 +143,12 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 			"answers unauthorized_client to every call")
 	}
 
-	if cfg.Agents != nil {
+	if cfg.Agents != nil && cfg.Agents.Len() == 0 {
+		// The agents file's quarantine state (invariant 35): said, because a
+		// service that issues no agent token looks healthy otherwise.
+		log.Printf("vouchryx: the agents file %s enrols no agent, so the client_credentials grant refuses every agent "+
+			"until one is enrolled", cfg.AgentsPath())
+	} else if cfg.Agents != nil {
 		log.Printf("vouchryx: the client_credentials grant is open: %d agent(s) enrolled, %d workload issuer(s)",
 			cfg.Agents.Len(), cfg.WorkloadCount())
 		if p := cfg.AgentsPath(); p != "" {
@@ -159,7 +164,7 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 	// a restart in keyryx mode issues no token until the new working key starts.
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
-	stopWatch := watchFiles(cfg, hup)
+	stopWatch := watchFiles(srv, hup)
 	defer stopWatch()
 
 	if warn := bindWarning(cfg.Addr); warn != "" {
@@ -193,8 +198,11 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 // (invariant 33), and all of them at once on every value hup delivers. A
 // provider rotates its signing key while this runs, and an operator enrols an
 // agent while it runs; the file is the only way either reaches it, because
-// nothing here fetches from anywhere. It returns the function that stops it.
-func watchFiles(cfg config.Config, hup <-chan os.Signal) func() {
+// nothing here fetches from anywhere. The agents file is read through the
+// server, which revokes what a removed agent holds (invariant 35). It returns
+// the function that stops it.
+func watchFiles(srv *api.Server, hup <-chan os.Signal) func() {
+	cfg := srv.Cfg
 	files := cfg.TrustedCount() + cfg.WorkloadCount()
 	if cfg.PublishedPath() != "" {
 		files++
@@ -219,28 +227,30 @@ func watchFiles(cfg config.Config, hup <-chan os.Signal) func() {
 		tick, stopTick = t.C, t.Stop
 	}
 	done := make(chan struct{})
-	go loopReloads(cfg, tick, hup, done)
+	go loopReloads(srv, tick, hup, done)
 	return func() { stopTick(); close(done) }
 }
 
 // loopReloads runs a pass on every tick and every hang-up until done closes. A
 // nil tick never fires, which is what VOUCHRYX_JWKS_RELOAD_SECONDS=0 means.
-func loopReloads(cfg config.Config, tick <-chan time.Time, hup <-chan os.Signal, done <-chan struct{}) {
+func loopReloads(srv *api.Server, tick <-chan time.Time, hup <-chan os.Signal, done <-chan struct{}) {
 	for {
 		select {
 		case <-done:
 			return
 		case <-tick:
-			logReloads(cfg)
+			logReloads(srv)
 		case <-hup:
-			logReloads(cfg)
+			logReloads(srv)
 		}
 	}
 }
 
 // logReloads is one pass of the watcher: every watched file read again, and
-// what changed, failed or recovered said once.
-func logReloads(cfg config.Config) {
+// what changed, failed or recovered said once, and every revocation a removed
+// agent led to said by name.
+func logReloads(srv *api.Server) {
+	cfg := srv.Cfg
 	for _, r := range cfg.ReloadKeys() {
 		switch {
 		case r.Err != nil:
@@ -251,7 +261,7 @@ func logReloads(cfg config.Config) {
 			log.Printf("vouchryx: %s: the key set file of %s at %s is usable again", r.Name, r.Iss, r.Path)
 		}
 	}
-	if r, ok := cfg.ReloadAgents(); ok {
+	if r, ok := srv.ReloadAgents(); ok {
 		switch {
 		case r.Err != nil:
 			log.Printf("vouchryx: %s was not reloaded, the agents already enrolled stay enrolled: %v", config.AgentsFileVar, r.Err)
@@ -260,6 +270,28 @@ func logReloads(cfg config.Config) {
 		case r.Recovered:
 			log.Printf("vouchryx: %s: the agents file %s is usable again", config.AgentsFileVar, r.Path)
 		}
+		logRemovals(r)
+	}
+}
+
+// logRemovals says what the server did about each agent a reload removed
+// (invariant 35): revoked, and whether a restart keeps the revocation; or not
+// revoked, and why, because then what it holds lives out its expiry.
+func logRemovals(r api.AgentsReload) {
+	if len(r.Revoked) > 0 {
+		durable := "kept across a restart"
+		switch {
+		case r.StoreErr != nil:
+			durable = fmt.Sprintf("NOT written to VOUCHRYX_REVOCATIONS_PATH (%v), so a restart forgets it", r.StoreErr)
+		case !r.Durable:
+			durable = "not kept across a restart, VOUCHRYX_REVOCATIONS_PATH is unset"
+		}
+		log.Printf("vouchryx: %s: removed %v; every token they hold is revoked as of now and refused by every door "+
+			"at its next poll of /v1/revocations; %s", config.AgentsFileVar, r.Revoked, durable)
+	}
+	for id, err := range r.Failed {
+		log.Printf("vouchryx: %s: removed %s, which gets no new token, but its live tokens could NOT be revoked "+
+			"and work until they expire: %v", config.AgentsFileVar, id, err)
 	}
 }
 
