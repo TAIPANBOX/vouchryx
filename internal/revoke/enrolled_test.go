@@ -67,3 +67,46 @@ func TestAnEnrolledRecordThatCannotBeReadIsAnError(t *testing.T) {
 		t.Fatal("a record in a directory that does not exist was written")
 	}
 }
+
+// One record and nothing after it: a second JSON value is not a record this
+// service wrote, and reading the first alone would be a guess.
+func TestAnEnrolledRecordWithTrailingDataIsAnError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "enrolled")
+	body := `{"enrolled":["agent://acme/a"]}` + "\n" + `{"enrolled":[]}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadEnrolled(path); err == nil {
+		t.Fatal("a record followed by a second record was read")
+	}
+	if err := os.WriteFile(path, []byte(`{"enrolled":["agent://acme/a"]}`+"\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := LoadEnrolled(path); err != nil || !found {
+		t.Fatalf("control: trailing whitespace refused the record: %v", err)
+	}
+}
+
+func TestSweepingRemovesOnlyTheRecordsTemporaries(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "revocations.ndjson.enrolled")
+	for _, name := range []string{"revocations.ndjson.enrolled.tmp-1", "revocations.ndjson.enrolled.tmp-abc", "revocations.ndjson", "other.tmp-1"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := SweepEnrolledTemps(path)
+	if err != nil || n != 2 {
+		t.Fatalf("swept %d (%v), want the record's two temporaries", n, err)
+	}
+	for _, gone := range []string{"revocations.ndjson.enrolled.tmp-1", "revocations.ndjson.enrolled.tmp-abc"} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
+			t.Fatalf("the sweep left %s: %v", gone, err)
+		}
+	}
+	for _, kept := range []string{"revocations.ndjson", "other.tmp-1"} {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Fatalf("the sweep removed %s: %v", kept, err)
+		}
+	}
+}

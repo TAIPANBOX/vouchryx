@@ -251,6 +251,17 @@ func (r *Registry) Len() int {
 	return len(t.byID)
 }
 
+// Enrolled reports whether id is an agent the registry enrols now; false for a
+// nil registry.
+func (r *Registry) Enrolled(id string) bool {
+	t := r.load()
+	if t == nil {
+		return false
+	}
+	_, ok := t.byID[id]
+	return ok
+}
+
 // IDs lists every enrolled agent, sorted; nil for a nil registry.
 func (r *Registry) IDs() []string {
 	t := r.load()

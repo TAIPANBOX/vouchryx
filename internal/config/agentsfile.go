@@ -14,6 +14,19 @@ import (
 // while the service runs (invariant 33).
 const AgentsFileVar = "VOUCHRYX_AGENTS_FILE"
 
+// AgentsVar names the variable the agent registry is read from at start, the
+// other source of the same table.
+const AgentsVar = "VOUCHRYX_AGENTS"
+
+// AgentsSource names the configuration the agents come from: the file when
+// one is set, the variable otherwise.
+func (c Config) AgentsSource() string {
+	if c.AgentsPath() != "" {
+		return AgentsFileVar
+	}
+	return AgentsVar
+}
+
 // maxAgentsFile caps the agents file. A line is about two hundred bytes, so a
 // mebibyte is thousands of agents; past it the file is somebody else's.
 const maxAgentsFile = 1 << 20
@@ -60,7 +73,7 @@ func readAgentsFile(path string) ([]byte, error) {
 	if fi, err := os.Stat(path); err == nil && !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s: %s is not a regular file", AgentsFileVar, path)
 	}
-	f, err := os.Open(path) // #nosec G304 -- operator-supplied path from the environment, read at startup and again by ReloadAgents
+	f, err := os.Open(path) // #nosec G304 -- operator-supplied path from the environment, read at startup and again by RereadAgents
 	if err != nil {
 		return nil, fmt.Errorf("%s: reading %s: %w", AgentsFileVar, path, err)
 	}
@@ -124,15 +137,15 @@ func (c Config) AgentsPath() string {
 	return c.agentsFile.path
 }
 
-// ReloadAgents reads the agents file again and, when it is usable and differs
+// RereadAgents reads the agents file again and, when it is usable and differs
 // from what is held, replaces the enrolled list in every copy of this Config,
 // and names the agents it removed. A usable file of no agents enrols nobody;
 // a file that cannot be used removes nobody (invariant 35). Revoking what the
 // removed agents hold is the server's half: call it through
-// api.Server.ReloadAgents, never alone (scripts/agents-have-one-reading.sh).
+// api.Server.RereadAgents, never alone (scripts/agents-have-one-reading.sh).
 // The second result is false when there is nothing to say. Safe to call while
 // requests are served: the registry swaps one whole table.
-func (c Config) ReloadAgents() (AgentReload, bool) {
+func (c Config) RereadAgents() (AgentReload, bool) {
 	s := c.agentsFile
 	if s == nil {
 		return AgentReload{}, false

@@ -154,7 +154,7 @@ func TestAnAgentAddedToTheFileIsEnrolledAfterAReload(t *testing.T) {
 			t.Fatal("control: the scanner authenticated before it was enrolled")
 		}
 		replaceFile(t, path, triageAndScanner(), 0o600)
-		r, ok := c.ReloadAgents()
+		r, ok := c.RereadAgents()
 		if !ok || !r.Changed || r.Err != nil || r.Agents != 2 {
 			t.Fatalf("the reload did not report the change: %+v %v", r, ok)
 		}
@@ -165,7 +165,7 @@ func TestAnAgentAddedToTheFileIsEnrolledAfterAReload(t *testing.T) {
 			t.Fatal("an agent in the file before and after stopped authenticating")
 		}
 		// The next pass over the same file is quiet: what was taken is what is held.
-		if r, ok := c.ReloadAgents(); ok {
+		if r, ok := c.RereadAgents(); ok {
 			t.Fatalf("the pass after a change reported again: %+v", r)
 		}
 	})
@@ -179,7 +179,7 @@ func TestAnAgentRemovedFromTheFileIsNotEnrolledAfterAReload(t *testing.T) {
 			t.Fatal(err)
 		}
 		replaceFile(t, path, triageOnly(), 0o600)
-		if _, ok := c.ReloadAgents(); !ok {
+		if _, ok := c.RereadAgents(); !ok {
 			t.Fatal("the reload reported nothing")
 		}
 		if authenticates(c, "agent://acme.example/agents/scanner", "scanner-key-0123456789") {
@@ -195,7 +195,7 @@ func TestAnUnchangedAgentsFileReportsNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r, ok := c.ReloadAgents(); ok {
+		if r, ok := c.RereadAgents(); ok {
 			t.Fatalf("an unchanged file reported something: %+v", r)
 		}
 	})
@@ -231,7 +231,7 @@ func TestAnAgentsFileThatCannotBeUsedLeavesTheEnrolledAgentsInForce(t *testing.T
 					t.Fatal(err)
 				}
 				spoil(t, path)
-				r, ok := c.ReloadAgents()
+				r, ok := c.RereadAgents()
 				if !ok || r.Err == nil || r.Changed {
 					t.Fatalf("an unusable file was not reported as a failure: %+v %v", r, ok)
 				}
@@ -241,11 +241,11 @@ func TestAnAgentsFileThatCannotBeUsedLeavesTheEnrolledAgentsInForce(t *testing.T
 				if !authenticates(c, "agent://acme.example/agents/triage", "triage-key-0123456789") || c.Agents.Len() != 1 {
 					t.Fatal("an unusable file replaced the enrolled agents")
 				}
-				if r2, ok := c.ReloadAgents(); ok {
+				if r2, ok := c.RereadAgents(); ok {
 					t.Fatalf("the same failure was reported twice: %+v", r2)
 				}
 				replaceFile(t, path, triageAndScanner(), 0o600)
-				r3, ok := c.ReloadAgents()
+				r3, ok := c.RereadAgents()
 				if !ok || !r3.Recovered || !r3.Changed || r3.Err != nil {
 					t.Fatalf("the recovery was not reported: %+v %v", r3, ok)
 				}
@@ -267,11 +267,11 @@ func TestAFileRestoredToWhatWasHeldIsARecoveryAndNotAChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		replaceFile(t, path, triageLine+"sha256:short\n", 0o600)
-		if r, ok := c.ReloadAgents(); !ok || r.Err == nil {
+		if r, ok := c.RereadAgents(); !ok || r.Err == nil {
 			t.Fatalf("control: the malformed file was not a failure: %+v", r)
 		}
 		replaceFile(t, path, triageOnly(), 0o600)
-		r, ok := c.ReloadAgents()
+		r, ok := c.RereadAgents()
 		if !ok || !r.Recovered || r.Changed {
 			t.Fatalf("restoring the held file: %+v %v, want a recovery and no change", r, ok)
 		}
@@ -288,7 +288,7 @@ func TestWithTheVariableOrNothingThereIsNoAgentsFileToReload(t *testing.T) {
 			if c.AgentsPath() != "" {
 				t.Fatalf("AgentsPath = %q with the registry in VOUCHRYX_AGENTS", c.AgentsPath())
 			}
-			if r, ok := c.ReloadAgents(); ok {
+			if r, ok := c.RereadAgents(); ok {
 				t.Fatalf("a registry with no file reported a reload: %+v", r)
 			}
 		})
@@ -300,7 +300,7 @@ func TestWithTheVariableOrNothingThereIsNoAgentsFileToReload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := c.ReloadAgents(); ok || c.Agents != nil {
+			if _, ok := c.RereadAgents(); ok || c.Agents != nil {
 				t.Fatal("no registry at all and something reloaded or opened")
 			}
 		})

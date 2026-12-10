@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,6 +60,12 @@ func LoadEnrolled(path string) (rec EnrolledRecord, found bool, err error) {
 	if err := dec.Decode(&f); err != nil {
 		return EnrolledRecord{}, false, fmt.Errorf("the enrolled record %s is not readable: %w", path, err)
 	}
+	// One JSON value and nothing after it: a second value is a record this
+	// process did not write, and reading the first alone would be a guess.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return EnrolledRecord{}, false, fmt.Errorf("the enrolled record %s holds more than one record", path)
+	}
 	if f.Enrolled == nil {
 		return EnrolledRecord{}, false, fmt.Errorf("the enrolled record %s names no list", path)
 	}
@@ -79,6 +86,22 @@ func LoadEnrolled(path string) (rec EnrolledRecord, found bool, err error) {
 		rec.Pending = f.Pending
 	}
 	return rec, true, nil
+}
+
+// SweepEnrolledTemps removes the temporary files a SaveEnrolled interrupted by
+// a crash left beside the record (a clean failure removes its own), and
+// returns how many it removed. A start calls it before it writes the record.
+func SweepEnrolledTemps(path string) (int, error) {
+	left, err := filepath.Glob(path + ".tmp-*")
+	if err != nil {
+		return 0, err
+	}
+	for _, f := range left {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return 0, fmt.Errorf("removing %s: %w", f, err)
+		}
+	}
+	return len(left), nil
 }
 
 // SaveEnrolled replaces the record: written beside it, synced, and renamed

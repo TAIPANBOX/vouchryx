@@ -480,3 +480,87 @@ Feature: An agent's own credential, and stopping an agent with one action
     Given a removal the full list refused, and a revocation store that now refuses writes
     When the list has room and the agents file is read again
     Then the reread revokes the removal and says the store refused it
+
+  # @test:TestARemovalFoundAtTheStartIsOnTheEventStream
+  Scenario: A removal found at the start is on the event stream
+    Given the built service's start with an events file and a record naming an agent the configuration no longer enrols
+    When the process starts
+    Then the events file holds a revocation of that agent filed by the agents configuration
+
+  # @test:TestADelegationIsNotMadeForAnAgentWhoseRemovalIsPending
+  Scenario: No delegation is made for an agent whose removal is pending
+    Given an agent removed while the revocation list was full, so its removal is pending
+    When a delegation naming that agent as the actor is asked for
+    Then the exchange refuses it
+
+  # @test:TestAnAgentEnrolledAgainWhileItsRemovalIsPendingIsNotRefused
+  Scenario: An agent enrolled again is refused only for what it held at its pending removal
+    Given an agent whose earlier removal is pending and which is enrolled again
+    When a delegation is asked for with a token it held at the removal, and then with one given after it
+    Then the exchange refuses the first and issues the second
+
+  # @test:TestAHandOffOfADelegationNamingAPendingRemovalIsRefused
+  Scenario: A delegation naming a pending removal in its chain is not handed on
+    Given a delegation whose chain names an agent whose removal is pending
+    When it is handed on to another agent
+    Then the exchange refuses it
+
+  # @test:TestAnIdJagForAnAgentWhoseRemovalIsPendingIsRefused
+  Scenario: Cross App Access refuses an agent whose removal is pending
+    Given a Cross App Access client whose agent's removal is pending
+    When it redeems an ID-JAG
+    Then no access token is issued
+
+  # @test:TestARemovalFromTheVariableNamesTheVariable
+  Scenario: A removal names the configuration the agents came from
+    Given agents enrolled from VOUCHRYX_AGENTS
+    When one of them is removed
+    Then the revocation's actor and reason name VOUCHRYX_AGENTS
+
+  # @test:TestAPendingMomentInTheFutureIsTakenAsTheStart
+  Scenario: A pending moment later than the start is taken as the start
+    Given an enrolled record holding a removal dated an hour after the start
+    When the service starts
+    Then a token held at the start is refused and one given after it is not
+
+  # @test:TestAnUndurableRemovalThatAgedOutLeavesTheRecord
+  Scenario: A removal only the store missed leaves the record once it has aged out
+    Given a removal the store refused, kept in the enrolled record
+    When every token it could match has expired and the next pass runs
+    Then the record no longer holds it
+
+  # @test:TestARecordThatCouldNotBeWrittenIsWrittenByTheNextPass
+  Scenario: A record that could not be written is written by the next pass
+    Given an enrolled record whose write failed
+    When a pass runs that changes nothing
+    Then the record is written
+
+  # @test:TestARecordThatCouldNotBeWrittenIsSaid
+  Scenario: A failed write of the enrolled record is said
+    Given a pass whose write of the enrolled record failed
+    When the pass is logged
+    Then the log says the record could not be written and why
+
+  # @test:TestTheStartSweepsTemporariesACrashLeft
+  Scenario: The start sweeps the temporaries a crashed write left
+    Given a temporary beside the enrolled record from a write a crash cut short
+    When the service starts
+    Then the temporary is gone
+
+  # @test:TestSweepingRemovesOnlyTheRecordsTemporaries
+  Scenario: The sweep removes only the record's own temporaries
+    Given the record's temporaries beside the store and another file's
+    When the sweep runs
+    Then only the record's temporaries are removed
+
+  # @test:TestAnEnrolledRecordWithTrailingDataIsAnError
+  Scenario: An enrolled record followed by more data is an error
+    Given a record followed by a second JSON value
+    When it is read
+    Then reading it fails, and trailing whitespace alone does not
+
+  # @test:TestWithNoWatchedFileAPendingRemovalIsStillRetried
+  Scenario: A pending removal is retried with no watched file
+    Given a service fed by VOUCHRYX_AGENTS with a revocation store, no watched file, and a pending removal
+    When the list has room and the service is sent SIGHUP
+    Then the removal is taken

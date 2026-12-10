@@ -172,7 +172,7 @@ func TestARemovedAgentLosesItsLiveTokenInTheRealBinary(t *testing.T) {
 
 	replace(line(triage, triageKey))
 	hangUp()
-	waitLog("removed [" + scanner + "]; every token they hold is revoked")
+	waitLog("removed [" + scanner + "]; every token they held at their removal is revoked")
 	if !gateway(sJTI, sSub, sIat) {
 		t.Fatalf("the token the removed scanner held is not refused by a door reading the list:\n%s", logs.String())
 	}
@@ -187,7 +187,7 @@ func TestARemovedAgentLosesItsLiveTokenInTheRealBinary(t *testing.T) {
 	replace("")
 	hangUp()
 	waitLog("now 0 agent(s)")
-	waitLog("removed [" + triage + "]; every token they hold is revoked")
+	waitLog("removed [" + triage + "]; every token they held at their removal is revoked")
 	if !gateway(tJTI, tSub, tIat) {
 		t.Fatalf("the last agent's token is not refused after the file named no agent:\n%s", logs.String())
 	}
@@ -323,7 +323,7 @@ func TestAnAgentRemovedWhileTheBinaryWasDownLosesItsTokenAtTheStart(t *testing.T
 	if revs.Check("other", triage, int64(c.Iat), time.Now()).Revoked {
 		t.Fatal("the start revoked an agent that is still enrolled")
 	}
-	if !strings.Contains(logs.String(), "removed ["+scanner+"]; every token they hold is revoked") {
+	if !strings.Contains(logs.String(), "removed ["+scanner+"]; every token they held at their removal is revoked") {
 		t.Fatalf("the start did not say it revoked the removed agent:\n%s", logs.String())
 	}
 }

@@ -9,7 +9,7 @@
 #   1. nothing outside internal/config and internal/agents calls
 #      agents.ParseRegistry;
 #   2. inside internal/config it is called exactly once, in parseAgents, and
-#      ReloadAgents goes through parseAgents, so the start and the reload cannot
+#      RereadAgents goes through parseAgents, so the start and the reload cannot
 #      disagree about what a usable list is;
 #   3. cmd/vouchryx reloads the agents (ReloadAgents) and listens for SIGHUP, so
 #      enrolling an agent never needs the restart that, in keyryx mode, issued
@@ -24,7 +24,8 @@
 #      here by key, never one bound to another issuer;
 #   5. the agents file is read again only through the server, which revokes
 #      every token an agent it removed still holds (invariant 35): nothing
-#      outside internal/config calls a Config's ReloadAgents except
+#      outside internal/config calls a Config's RereadAgents, through any
+#      name and as a method value too, except
 #      api.Server.ReloadAgents, and that one hands what the reload removed to
 #      RevokeRemovedAgents. A reload that skipped the server would stop a
 #      removed agent's new tokens and leave the ones it holds working at every
@@ -63,13 +64,13 @@ if ! printf '%s' "$inside" | grep -q 'agents.ParseRegistry(spec)'; then
 fi
 
 reload=$(find internal/config -name '*.go' ! -name '*_test.go' -print0 | xargs -0 awk '
-  /^func \(c Config\) ReloadAgents\(/ { in_f=1; found=1 }
+  /^func \(c Config\) RereadAgents\(/ { in_f=1; found=1 }
   in_f { line=$0; sub(/\/\/.*$/, "", line); if (line ~ /c\.parseAgents\(/) calls=1 }
   in_f && /^}/ { in_f=0 }
   END { if (!found) print "missing"; else if (!calls) print "bypassed"; else print "ok" }')
 case "$reload" in
-  missing) echo "FAIL: internal/config has no ReloadAgents; the agents file is never read again" >&2; exit 1 ;;
-  bypassed) echo "FAIL: ReloadAgents does not go through parseAgents, so a reload can take a list the start would refuse" >&2; exit 1 ;;
+  missing) echo "FAIL: internal/config has no RereadAgents; the agents file is never read again" >&2; exit 1 ;;
+  bypassed) echo "FAIL: RereadAgents does not go through parseAgents, so a reload can take a list the start would refuse" >&2; exit 1 ;;
 esac
 
 outside=$(find cmd internal -name '*.go' ! -name '*_test.go' ! -path 'internal/config/*' ! -path 'internal/agents/*' | calls 'ParseRegistry[(]')
@@ -162,7 +163,7 @@ def functions(path):
         out.append((name, body))
     return out
 
-direct = re.compile(r"\b[Cc]fg\.ReloadAgents\(")
+direct = re.compile(r"\.RereadAgents\b")
 bad, server_reload = [], None
 for root in ("cmd", "internal"):
     for src in sorted(pathlib.Path(root).rglob("*.go")):
@@ -183,7 +184,7 @@ src, body = server_reload
 calls = [i for i, c in body if direct.search(c)]
 revokes = [i for i, c in body if re.search(r"RevokeRemovedAgents\(\s*\w+\.Removed\s*\)", c)]
 if not calls:
-    bad.append(f"{src}: Server.ReloadAgents does not read the agents file (Cfg.ReloadAgents), so rule 5 measured nothing")
+    bad.append(f"{src}: Server.ReloadAgents does not read the agents file (Cfg.RereadAgents), so rule 5 measured nothing")
 elif not revokes or revokes[0] < calls[0]:
     bad.append(f"{src}: Server.ReloadAgents never hands what the reload removed to RevokeRemovedAgents(<r>.Removed)")
 if bad:

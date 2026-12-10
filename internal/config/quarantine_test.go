@@ -63,7 +63,7 @@ func TestRemovingTheLastAgentFromTheFileEnrolsNobodyAndNamesIt(t *testing.T) {
 		}
 		served := c
 		replaceFile(t, path, "", 0o600)
-		r, ok := c.ReloadAgents()
+		r, ok := c.RereadAgents()
 		if !ok || r.Err != nil || !r.Changed || r.Agents != 0 {
 			t.Fatalf("removing the last agent was not taken as a change to no agents: %+v %v", r, ok)
 		}
@@ -75,7 +75,7 @@ func TestRemovingTheLastAgentFromTheFileEnrolsNobodyAndNamesIt(t *testing.T) {
 		}
 		// Enrolling again from no agents is an ordinary change.
 		replaceFile(t, path, triageOnly(), 0o600)
-		r, ok = c.ReloadAgents()
+		r, ok = c.RereadAgents()
 		if !ok || !r.Changed || r.Agents != 1 || len(r.Removed) != 0 {
 			t.Fatalf("enrolling again from no agents: %+v %v", r, ok)
 		}
@@ -93,12 +93,12 @@ func TestAReloadNamesExactlyTheAgentsItRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 		replaceFile(t, path, triageOnly(), 0o600)
-		r, ok := c.ReloadAgents()
+		r, ok := c.RereadAgents()
 		if !ok || !reflect.DeepEqual(r.Removed, []string{scannerID}) {
 			t.Fatalf("Removed = %v (%+v), want the scanner alone", r.Removed, r)
 		}
 		replaceFile(t, path, triageAndScanner(), 0o600)
-		if r, _ := c.ReloadAgents(); len(r.Removed) != 0 {
+		if r, _ := c.RereadAgents(); len(r.Removed) != 0 {
 			t.Fatalf("adding an agent named %v as removed", r.Removed)
 		}
 	})
@@ -114,7 +114,7 @@ func TestAFileThatCannotBeUsedRemovesNobody(t *testing.T) {
 			t.Fatal(err)
 		}
 		replaceFile(t, path, triageLine+"sha256:short\n", 0o600)
-		r, ok := c.ReloadAgents()
+		r, ok := c.RereadAgents()
 		if !ok || r.Err == nil {
 			t.Fatalf("control: the malformed file was not a failure: %+v", r)
 		}

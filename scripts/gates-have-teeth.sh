@@ -339,7 +339,15 @@ fault "agents: main never reloads the agents" \
 # Rule 5 (invariant 35): the agents file is read again only through the server,
 # which revokes what a removed agent holds.
 fault "agents: main reloads the agents file around the server" \
-  cmd/vouchryx/main.go 'if r, ok := srv.ReloadAgents(); ok {' 'if r, ok := (api.AgentsReload{}), false; ok && cfg.ReloadAgents().Changed {' \
+  cmd/vouchryx/main.go 'if r, ok := srv.ReloadAgents(); ok {' 'if r, ok := (api.AgentsReload{}), false; ok && cfg.RereadAgents().Changed {' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: main rereads the agents file through another name" \
+  cmd/vouchryx/main.go 'if r, ok := srv.ReloadAgents(); ok {' 'c := srv.Cfg; if r, ok := (api.AgentsReload{}), c.RereadAgents().Changed; ok {' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: main takes the reread as a method value" \
+  cmd/vouchryx/main.go 'if r, ok := srv.ReloadAgents(); ok {' 'reread := srv.Cfg.RereadAgents; _ = reread; if r, ok := srv.ReloadAgents(); ok {' \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: the server reloads and never revokes what was removed" \
@@ -355,12 +363,29 @@ fault "agents: the server reload is gone" \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: a comment beside the server reload" \
-  internal/api/quarantine.go '		out = s.RevokeRemovedAgents(r.Removed)' '		out = s.RevokeRemovedAgents(r.Removed) // cfg.ReloadAgents() is never called alone' \
+  internal/api/quarantine.go '		out = s.RevokeRemovedAgents(r.Removed)' '		out = s.RevokeRemovedAgents(r.Removed) // cfg.RereadAgents() is never called alone' \
   pass ./scripts/agents-have-one-reading.sh
 
-fault "agents: ReloadAgents is gone" \
-  internal/config/agentsfile.go 'func (c Config) ReloadAgents() (AgentReload, bool) {' 'func (c Config) reloadAgentsGone() (AgentReload, bool) {' \
+fault "agents: RereadAgents is gone" \
+  internal/config/agentsfile.go 'func (c Config) RereadAgents() (AgentReload, bool) {' 'func (c Config) reloadAgentsGone() (AgentReload, bool) {' \
   fail ./scripts/agents-have-one-reading.sh
+
+# Invariant 35's named mutants: a named test that no longer checks what its
+# mutant breaks, and a mutant whose text moved, each fail the script; a comment
+# changes nothing. M50 alone, so each case runs one package's tests.
+export QUARANTINE_MUTANTS=M50
+fault "mutants: the named test stops checking what its mutant breaks" \
+  internal/revoke/enrolled_test.go '			t.Fatalf("the sweep left %s: %v", gone, err)' '			_ = err' \
+  fail ./scripts/quarantine-mutants.sh
+
+fault "mutants: the mutated text moved, so the mutant measures nothing" \
+  internal/revoke/enrolled.go '		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {' '		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {' \
+  fail ./scripts/quarantine-mutants.sh
+
+fault "mutants: a comment beside the mutated text" \
+  internal/revoke/enrolled.go '// SweepEnrolledTemps removes the temporary files' '// SweepEnrolledTemps removes (only) the temporary files' \
+  pass ./scripts/quarantine-mutants.sh
+unset QUARANTINE_MUTANTS
 
 # Rule 4 (invariant 34): a verified workload names only the agent bound to the
 # issuer that verified it.

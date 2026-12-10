@@ -27,31 +27,30 @@ import (
 // beside the revocation store, and the start revokes every agent that file
 // names and the configuration no longer enrols.
 
-// fillList replaces the server's list with one filled to its ceiling by
-// entries that all lapse at one wall-clock second, and returns that second.
-// The list prunes on every Add, so a fill is quadratic and under -race takes
-// seconds: the lapse starts two seconds on and doubles until a fill finishes
-// with at least half of it to spare, so the list is still full when the test
-// asks it to take a removal.
+// fillList replaces the server's list with one filled to its ceiling, pruning
+// on the server's own clock, by entries that all lapse a minute after the
+// server's now, and returns that second. A test makes room by moving the
+// server's clock past it (frozenAt), never by sleeping on the wall clock.
 func fillList(t *testing.T, s *Server) int64 {
 	t.Helper()
-	for d := int64(2); d <= 256; d *= 2 {
-		l := revoke.New()
-		lapse := time.Now().Unix() + d
-		full := false
-		for i := 0; i <= revoke.MaxEntries; i++ {
-			if l.Add(revoke.Entry{JTI: "filler-" + itoa(i), Expires: lapse, Actor: "test", Reason: "fill"}) != nil {
-				full = true
-				break
-			}
-		}
-		if full && lapse-time.Now().Unix() >= d/2 {
-			s.Revs = l
-			return lapse
+	l := revoke.NewWithClock(s.now)
+	lapse := s.now().Unix() + 60
+	for i := 0; i < revoke.MaxEntries; i++ {
+		if err := l.Add(revoke.Entry{JTI: "filler-" + itoa(i), Expires: lapse, Actor: "test", Reason: "fill"}); err != nil {
+			t.Fatalf("the list refused filler %d: %v", i, err)
 		}
 	}
-	t.Fatal("the list never filled")
-	return 0
+	if err := l.Add(revoke.Entry{JTI: "one-more", Expires: lapse, Actor: "test", Reason: "fill"}); err != revoke.ErrListFull {
+		t.Fatalf("control: the list took an entry past its ceiling: %v", err)
+	}
+	s.Revs = l
+	return lapse
+}
+
+// frozenAt is a clock stopped at the given Unix second.
+func frozenAt(sec int64) func() time.Time {
+	at := time.Unix(sec, 0)
+	return func() time.Time { return at }
 }
 
 func itoa(i int) string {
@@ -68,11 +67,10 @@ func itoa(i int) string {
 
 func TestARemovalTheFullListRefusedIsRetriedUntilItTakes(t *testing.T) {
 	a := newAgentStand(t)
-	a.srv.Now = time.Now // the list prunes on the wall clock
 	lapse := fillList(t, a.srv)
 	a.srv.Cfg.Agents.Replace(withoutTriage(t))
 
-	removedAt := time.Now().Unix()
+	removedAt := a.srv.now().Unix()
 	got := a.srv.RevokeRemovedAgents([]string{triage})
 	if _, failed := got.Failed[triage]; !failed {
 		t.Fatalf("control: a full list took the removal: %+v", got)
@@ -85,9 +83,7 @@ func TestARemovalTheFullListRefusedIsRetriedUntilItTakes(t *testing.T) {
 	if _, failed := again.Failed[triage]; !failed {
 		t.Fatalf("a pass while the list is still full did not report the pending removal: %+v", again)
 	}
-	for time.Now().Unix() <= lapse {
-		time.Sleep(20 * time.Millisecond)
-	}
+	a.srv.Now = frozenAt(lapse + 1)
 	done := a.srv.RetryPendingRemovals()
 	if len(done.Revoked) != 1 || done.Revoked[0] != triage {
 		t.Fatalf("the retry after the list had room did not revoke: %+v", done)
@@ -95,7 +91,7 @@ func TestARemovalTheFullListRefusedIsRetriedUntilItTakes(t *testing.T) {
 	if len(a.srv.PendingRemovals()) != 0 {
 		t.Fatalf("a revoked removal is still pending: %v", a.srv.PendingRemovals())
 	}
-	if _, ok := a.srv.Revs.Revoked("", triage, removedAt, time.Now()); !ok {
+	if _, ok := a.srv.Revs.Revoked("", triage, removedAt, a.srv.now()); !ok {
 		t.Fatal("the retried removal is not on the list, as of the moment of the removal")
 	}
 }
@@ -107,15 +103,12 @@ func TestARemovalTheFullListRefusedIsRetriedUntilItTakes(t *testing.T) {
 // second) is not covered, the same rule as invariant 7.
 func TestAPendingRemovalOfAnAgentEnrolledAgainIsRevokedAsOfTheRemoval(t *testing.T) {
 	a := newAgentStand(t)
-	a.srv.Now = time.Now
 	lapse := fillList(t, a.srv)
-	removedAt := time.Now().Unix()
+	removedAt := a.srv.now().Unix()
 	if got := a.srv.RevokeRemovedAgents([]string{triage}); len(got.Failed) != 1 {
 		t.Fatalf("control: the full list took the removal: %+v", got)
 	}
-	for time.Now().Unix() <= lapse {
-		time.Sleep(20 * time.Millisecond)
-	}
+	a.srv.Now = frozenAt(lapse + 1)
 	// triage is still in the stand's registry: it counts as enrolled again.
 	got := a.srv.RetryPendingRemovals()
 	if !reflect.DeepEqual(got.Revoked, []string{triage}) || len(a.srv.PendingRemovals()) != 0 {
@@ -170,7 +163,7 @@ func TestTheFirstStartRevokesNobodyAndRecordsWhoIsEnrolled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Revoked) != 0 || len(a.srv.Revs.Active(time.Now())) != 0 {
+	if len(got.Revoked) != 0 || len(a.srv.Revs.Active(a.srv.now())) != 0 {
 		t.Fatalf("the first start revoked %v", got.Revoked)
 	}
 	held, found, _ := revoke.LoadEnrolled(a.srv.EnrolledPath)
@@ -220,7 +213,6 @@ func TestAnEnrolledFileTheStartCannotReadRefusesIt(t *testing.T) {
 // moment, instead of forgetting it.
 func TestAPendingRemovalIsKeptInTheRecordAcrossARestart(t *testing.T) {
 	a := newAgentStand(t)
-	a.srv.Now = time.Now
 	a.srv.EnrolledPath = enrolledFile(t, triage, worker)
 	next, err := agents.ParseRegistry(worker + "|agents|default|workload:" + clusterIss + "#" + clusterSA)
 	if err != nil {
@@ -228,7 +220,7 @@ func TestAPendingRemovalIsKeptInTheRecordAcrossARestart(t *testing.T) {
 	}
 	fillList(t, a.srv)
 	a.srv.Cfg.Agents.Replace(next)
-	removedAt := time.Now().Unix()
+	removedAt := a.srv.now().Unix()
 	got := a.srv.RevokeRemovedAgents([]string{triage})
 	if _, failed := got.Failed[triage]; !failed {
 		t.Fatalf("control: the full list took the removal: %+v", got)
@@ -240,7 +232,7 @@ func TestAPendingRemovalIsKeptInTheRecordAcrossARestart(t *testing.T) {
 	if !reflect.DeepEqual(held.Enrolled, []string{worker}) {
 		t.Fatalf("the record enrols %v, want the agents enrolled now", held.Enrolled)
 	}
-	if at, ok := held.Pending[triage]; !ok || at < removedAt || at > removedAt+1 {
+	if at, ok := held.Pending[triage]; !ok || at != removedAt {
 		t.Fatalf("the record's pending removals are %v; the refused removal must stay there with its moment (%d)",
 			held.Pending, removedAt)
 	}
@@ -284,11 +276,10 @@ func TestAPendingRemovalInTheRecordIsRevokedAtTheStartAsOfItsMoment(t *testing.T
 // for ever.
 func TestAPendingRemovalIsGivenUpOnceEveryTokenItCouldMatchHasExpired(t *testing.T) {
 	a := newAgentStand(t)
-	a.srv.Now = time.Now
 	fillList(t, a.srv)
 	a.srv.Cfg.Agents.Replace(withoutTriage(t))
 	a.srv.RevokeRemovedAgents([]string{triage})
-	later := time.Now().Add(config.MaxTTL + time.Second)
+	later := a.srv.now().Add(config.MaxTTL + time.Second)
 	a.srv.Now = func() time.Time { return later }
 	got := a.srv.RetryPendingRemovals()
 	if !reflect.DeepEqual(got.Expired, []string{triage}) || len(got.Revoked) != 0 {
@@ -305,7 +296,7 @@ func TestAPendingRemovalIsGivenUpOnceEveryTokenItCouldMatchHasExpired(t *testing
 func TestAnAgentRemovedTwiceWhileTheListIsFullIsPendingAsOfTheLaterRemoval(t *testing.T) {
 	a := newAgentStand(t)
 	a.srv.EnrolledPath = enrolledFile(t)
-	first := time.Now()
+	first := a.now
 	a.srv.Now = func() time.Time { return first }
 	fillList(t, a.srv)
 	a.srv.RevokeRemovedAgents([]string{triage})
@@ -373,15 +364,12 @@ func TestARemovalTheStoreRefusedIsRevokedAgainByTheNextStart(t *testing.T) {
 // record keeps it), rather than a pass reported durable.
 func TestARereadWhoseRetryTheStoreRefusedSaysItIsNotDurable(t *testing.T) {
 	a := newAgentStand(t)
-	a.srv.Now = time.Now
 	lapse := fillList(t, a.srv)
 	a.srv.Cfg.Agents.Replace(withoutTriage(t))
 	if got := a.srv.RevokeRemovedAgents([]string{triage}); len(got.Failed) != 1 {
 		t.Fatalf("control: the full list took the removal: %+v", got)
 	}
-	for time.Now().Unix() <= lapse {
-		time.Sleep(20 * time.Millisecond)
-	}
+	a.srv.Now = frozenAt(lapse + 1)
 	a.srv.Store = &failingStore{}
 	got, said := a.srv.ReloadAgents()
 	if !reflect.DeepEqual(got.Revoked, []string{triage}) || !said {

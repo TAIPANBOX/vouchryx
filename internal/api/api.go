@@ -377,6 +377,18 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		deny(actorSub, "party_banned", map[string]any{"subject": e.Subject})
 		return
 	}
+	// Nor for an agent whose removal the list has not taken yet (invariant 35):
+	// the list does not refuse it, and the retry is dated at the removal, so a
+	// delegation minted now would outlive the removal. Each token is asked
+	// with its own iat, as the list asks it.
+	if id, ok := s.removalPending(append([]string{sub}, prior...), subIAT); ok {
+		deny(holder, "removal_pending", map[string]any{"subject": id})
+		return
+	}
+	if id, ok := s.removalPending([]string{actorSub}, actorIAT); ok {
+		deny(actorSub, "removal_pending", map[string]any{"subject": id})
+		return
+	}
 
 	// WHOSE KEY THE RESULT IS BOUND TO. The key comes from the actor's own
 	// verified credential, never from a request field and never from the proof

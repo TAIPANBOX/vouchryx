@@ -140,9 +140,15 @@ type List struct {
 	// past the expiry of its own revocation half, and pruned by nothing but
 	// Lift.
 	bans map[string]Entry
+	// clock is what Add prunes against; nil is the wall clock.
+	clock func() time.Time
 }
 
 func New() *List { return &List{} }
+
+// NewWithClock is New pruning against now instead of the wall clock, so a
+// test can fill the list and let its entries lapse without sleeping.
+func NewWithClock(now func() time.Time) *List { return &List{clock: now} }
 
 // MaxEntries caps how many revocations this list holds at once.
 //
@@ -160,11 +166,10 @@ var ErrListFull = errors.New("revocation list is at its ceiling")
 // Add records a revocation, pruning expired entries first so pressure that has
 // already lapsed cannot itself keep a fresh revocation out.
 //
-// It prunes against the wall clock while Active and Revoked take the caller's
-// clock: in production both are the wall clock, and in a test that freezes the
-// injected clock in the past an entry added now is pruned at once. A test about
-// revocation runs on the wall clock for that reason; known, and left so rather
-// than threading a clock into a path that has one caller.
+// It prunes against the list's own clock (the wall clock, or the one given to
+// NewWithClock) while Active and Revoked take the caller's: in production both
+// are the wall clock, and a test that injects a clock gives the list the same
+// one.
 //
 // A ban entry (e.Ban) also records the standing ban on its subject; one whose
 // revocation half has already expired (a ban restored from the store long
@@ -173,6 +178,9 @@ func (l *List) Add(e Entry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now().Unix()
+	if l.clock != nil {
+		now = l.clock().Unix()
+	}
 	kept := l.entries[:0]
 	for _, x := range l.entries {
 		if x.Expires > now {

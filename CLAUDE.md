@@ -1040,7 +1040,7 @@ not a convenience.
     *(gate: `scripts/agents-have-one-reading.sh`, which discovers every non-test
     Go file and requires `agents.ParseRegistry` nowhere outside internal/config
     and internal/agents, exactly once inside internal/config (parseAgents),
-    `ReloadAgents` to go through parseAgents, and cmd/vouchryx to call
+    `RereadAgents` to go through parseAgents, and cmd/vouchryx to call
     `ReloadAgents` and subscribe SIGHUP; eight cases in `gates-have-teeth.sh`.
     Tests: `TestReplacingTheTableIsSeenByEveryHolderOfTheRegistry`,
     `TestReplacingTheTableCarriesTheWorkloadBindings`,
@@ -1179,15 +1179,16 @@ not a convenience.
     does not crash-loop, and it counts as configuring agents for the trusted
     issuers rule; the startup log says no agent is enrolled.
 
-    **A removed agent's tokens are revoked.** `config.ReloadAgents` names, in
+    **A removed agent's tokens are revoked.** `config.Config.RereadAgents` names, in
     `AgentReload.Removed`, every agent the replaced list enrolled and the new
     one does not (`agents.Registry.Removed`), computed before the swap; a file
     that cannot be used names nobody. `api.Server.ReloadAgents` is the only way
     the file is read again, and it hands that list to `RevokeRemovedAgents`,
     which puts a SUBJECT revocation per agent on the list the doors poll: issued
     at or before this second, expiring after `config.MaxTTL` (the longest token
-    it could match), actor `vouchryx:VOUCHRYX_AGENTS_FILE` and a reason
-    (invariant 6), in the list before the store as `POST /v1/revoke` does
+    it could match), actor `vouchryx:` plus the configuration the agents come
+    from (`VOUCHRYX_AGENTS_FILE` or `VOUCHRYX_AGENTS`, `Config.AgentsSource`)
+    and a reason naming it (invariant 6), in the list before the store as `POST /v1/revoke` does
     (invariant 17, a refused write leaves it in force and is logged as not
     durable), and a `delegation_revoked` event filed under the agent (the type
     SPEC 6.2 registers for this service's revocations; `revoked_by:
@@ -1213,7 +1214,22 @@ not a convenience.
     still valid. A removal the list took and the store refused is in force here
     and forgotten by a restart, so it is kept for the record (below) and the
     next start revokes it again; it is not retried in this process, because a
-    store that refused one write refuses every later one (invariant 17).
+    store that refused one write refuses every later one (invariant 17); once
+    every token it could match has expired the record is behind, and the next
+    pass rewrites it, as it does after any failed write of the record.
+
+    **A pending removal is refused at the door until the list takes it.** While
+    the list has not taken it, the list does not refuse the removed agent, and a
+    delegation minted then would be dated after the removal, which the retry,
+    dated at the removal, never covers. So the exchange door and Cross App Access
+    refuse any party whose removal is pending and who is not enrolled now
+    (`removal_pending`, `invalid_grant`, through `refuse`), each token asked with
+    its own `iat`. The agent grant needs no such check: an agent that is not
+    enrolled does not authenticate there. An agent enrolled again is refused only
+    for a token issued at or before its pending removal, the rule the list's
+    entry will apply once taken. The watcher's pass runs whenever there is an enrolled record,
+    even with no watched file, every `VOUCHRYX_JWKS_RELOAD_SECONDS` and on SIGHUP
+    (with the interval at `0`, only on SIGHUP, which the startup log says).
 
     **A removal is not lost to a stop.** With `VOUCHRYX_REVOCATIONS_PATH` set,
     the enrolled record (`<path>.enrolled`, `revoke.SaveEnrolled`: a temporary
@@ -1223,9 +1239,14 @@ not a convenience.
     the start and by every pass that changes who is enrolled or what is pending.
     `api.Server.ReconcileEnrolled`, run once at the start after the store opens,
     revokes every agent the record enrols and the configuration does not (as of
-    the start) and every pending removal (as of its own moment), and a record it
-    cannot read in full refuses the start (invariant 8), because a guess would
-    revoke agents nobody removed or forget agents somebody did.
+    the start) and every pending removal (as of its own moment, or the start if
+    that moment is later, so a clock that stepped back cannot refuse what the
+    agent is given afterwards), and a record it cannot read in full (one JSON
+    value and nothing after it), or cannot write afterwards, refuses the start
+    (invariant 8), because a guess would revoke agents nobody removed or forget
+    agents somebody did. It sweeps the temporaries a write cut short by a crash
+    left first. The events writer is open before it runs, so what it revokes is
+    on the event stream like any other removal.
 
     **The exchange door stamps a token with the instant it asked the list.**
     `tokenExchange` reads the clock once, before the proof and the revocation
@@ -1241,21 +1262,31 @@ not a convenience.
     its next poll of `/v1/revocations` after that reread (tokenfuse's gateway:
     `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 seconds; the same
     run measured 9.5 to 10.8 seconds from a revocation to the first refusal).
-    What a removal does not reach: a line whose credential changed under the
-    same agent id (that is the same agent, re-keyed; revoke it explicitly); a
+    What a removal does not reach: a line whose credential, `unit` or `org`
+    changed under the same agent id (that is the same agent; revoke it
+    explicitly); an agent removed in the same change as the upgrade to this
+    version, whose first start has no record yet; a
     removal made while the service was down when there is no
     `VOUCHRYX_REVOCATIONS_PATH` (no record to compare against; a restart also
     forgets the revocation then; ban it, invariant 25); and a peer site, which
-    takes this site's token as an assertion within its five-minute life and does
-    not read this site's revocations (invariant 34; ban it at both sites). README
-    Limits says all three.
+    takes this site's token as an assertion within its five-minute life, and
+    whose own exchange can turn the token it issues for it into a delegation of
+    its own TTL, and does not read this site's revocations (invariant 34; ban it
+    at both sites). README Limits says all of these, and that a host clock
+    stepped backwards can date any revocation before a token it should cover.
+
     *(gate: `scripts/agents-have-one-reading.sh` rule 5, nothing outside
-    internal/config calls a Config's `ReloadAgents` except
+    internal/config calls a Config's `RereadAgents`, through any name and as a
+    method value too (the method is named apart from the server's `ReloadAgents`
+    so the gate can match it on any receiver), except
     `api.Server.ReloadAgents`, which hands `<r>.Removed` to
-    `RevokeRemovedAgents`; five new cases in `gates-have-teeth.sh` (main
-    reloading around the server, the revocation dropped, left only in a
-    comment, the server reload gone, and a non-fault), beside the existing
-    "never reloads" case, now aimed at the server's reload). Tests: `TestATableWithNoAgentLineIsARegistryThatAuthenticatesNobody`,
+    `RevokeRemovedAgents`; seven new cases in `gates-have-teeth.sh`, three more for the mutant script (main
+    reloading around the server, through another name, as a method value, the
+    revocation dropped, left only in a comment, the server reload gone, and a
+    non-fault), beside the existing "never reloads" case, now aimed at the
+    server's reload. Mutants: `scripts/quarantine-mutants.sh`, M1 to M54, each
+    planted alone and required to fail the test named beside it on an
+    assertion, run by CI on every pull request). Tests: `TestATableWithNoAgentLineIsARegistryThatAuthenticatesNobody`,
     `TestAMalformedLineIsStillRefusedWhereNoLineIsNot`,
     `TestReplacingWithARegistryOfNoAgentsEnrolsNobody`,
     `TestIDsListsEveryEnrolledAgentSorted`,
@@ -1285,35 +1316,35 @@ not a convenience.
     `TestAStartWithNoAgentsConfiguredRevokesEveryAgentRecorded`,
     `TestAnEnrolledFileTheStartCannotReadRefusesIt`,
     `TestARemovalTheStoreRefusedIsRevokedAgainByTheNextStart`,
-    `TestARereadWhoseRetryTheStoreRefusedSaysItIsNotDurable` (`internal/api`);
+    `TestARereadWhoseRetryTheStoreRefusedSaysItIsNotDurable`,
+    `TestADelegationIsNotMadeForAnAgentWhoseRemovalIsPending`,
+    `TestAnAgentEnrolledAgainWhileItsRemovalIsPendingIsNotRefused`,
+    `TestAHandOffOfADelegationNamingAPendingRemovalIsRefused`,
+    `TestAnIdJagForAnAgentWhoseRemovalIsPendingIsRefused`,
+    `TestARemovalFromTheVariableNamesTheVariable`,
+    `TestAPendingMomentInTheFutureIsTakenAsTheStart`,
+    `TestAnUndurableRemovalThatAgedOutLeavesTheRecord`,
+    `TestARecordThatCouldNotBeWrittenIsWrittenByTheNextPass`,
+    `TestTheStartSweepsTemporariesACrashLeft` (`internal/api`);
     `TestTheEnrolledRecordRoundTripsAndLeavesNoTemporaryBehind`,
-    `TestAnEnrolledRecordThatCannotBeReadIsAnError` (`internal/revoke`);
+    `TestAnEnrolledRecordThatCannotBeReadIsAnError`,
+    `TestAnEnrolledRecordWithTrailingDataIsAnError`,
+    `TestSweepingRemovesOnlyTheRecordsTemporaries` (`internal/revoke`);
     `TestAPassThatRemovesAnAgentRevokesWhatItHoldsAndSaysSo`,
     `TestTheStartupLogSaysAnAgentsFileEnrolsNoAgent`,
     `TestAnEnrolledRecordTheStartCannotReadRefusesIt`,
-    `TestAPassThatRemovesAnAgentWritesTheEnrolledRecord` (`cmd/vouchryx`);
+    `TestAPassThatRemovesAnAgentWritesTheEnrolledRecord`,
+    `TestARemovalFoundAtTheStartIsOnTheEventStream`,
+    `TestWithNoWatchedFileAPendingRemovalIsStillRetried`,
+    `TestARecordThatCouldNotBeWrittenIsSaid` (`cmd/vouchryx`);
     `TestARemovedAgentLosesItsLiveTokenInTheRealBinary` (`internal/manifest`,
     the built binary, real SIGHUPs, red on the unfixed binary: the scanner's
     removal was never revoked), `TestAnAgentRemovedWhileTheBinaryWasDownLosesItsTokenAtTheStart`
-    (the built binary stopped, the line removed, started again). The unit tests were red first as a build
-    failure. Mutants, each caught by a named test: the empty table refused
-    again, the variable allowed to name no agent, the server reload skipping
-    the revocation, `Removed` reporting nothing, `Removed` computed after the
-    swap, the entry strictly before the second, the entry turned into a ban
-    (issued_before in the future), the store write skipped, an entry expiring
-    at once, the event filed under nobody, `Replace` ignoring a list of no
-    agents, no actor or reason, a refused write called durable, only the first
-    removed agent revoked, the list never taking the entry; and from the review
-    of #94: the exchange reading the clock again for `iat`, a refused removal
-    not kept pending, never retried, retried as of now, never given up, left out
-    of the record, a second removal keeping the earlier moment, the start
-    revoking nothing it recorded, forgetting the recorded pending removals,
-    restoring them as of now, never recording, main never reconciling, an
-    unreadable record read as none, a record naming a non-agent read, a pending
-    removal with no moment read, the record dropping its pending removals on
-    save, the reread never writing the record, a removal the store refused not
-    kept for the record or left out of it, and the start or the reread dropping
-    the retry's store failure (thirty-six in all, M1 to M36 in the PR). Scenarios:
+    (the built binary stopped, the line removed, started again). Red first on
+    the assertions in CI over a scaffold with the new names and none of the
+    rules (the PR names the runs); the fifty-four mutants of
+    `scripts/quarantine-mutants.sh` are each red against its named test.
+    Scenarios:
     `features/agent-credentials.feature`)*
 
 ## Distribution

@@ -66,7 +66,7 @@ func TestAnAgentEnrolledWhileRunningGetsATokenAndTheOthersNeverWait(t *testing.T
 		}(proofs[i])
 	}
 	close(start)
-	a.srv.Cfg.Agents.Replace(next) // what config.ReloadAgents does on a changed file
+	a.srv.Cfg.Agents.Replace(next) // what config.Config.RereadAgents does on a changed file
 	wg.Wait()
 	close(refused)
 	for code := range refused {

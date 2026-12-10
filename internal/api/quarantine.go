@@ -10,18 +10,20 @@ import (
 )
 
 // RemovalActor and RemovalReason are the audit half (invariant 6) of the
-// revocation a removal from the agents file writes: who acted is this service
-// on reading the file, and the operator who edited the file is in that file's
-// own history.
-const (
-	RemovalActor  = "vouchryx:" + config.AgentsFileVar
-	RemovalReason = "the agent was removed from the agents file"
-)
+// revocation a removal writes, named after the configuration the agents come
+// from (config.Config.AgentsSource): who acted is this service on reading it,
+// and the operator who edited it is in that configuration's own history.
+func RemovalActor(source string) string { return "vouchryx:" + source }
+
+// RemovalReason: see RemovalActor.
+func RemovalReason(source string) string { return "the agent was removed from " + source }
 
 // AgentsReload is one pass over the agents file, with what the server did
 // about the agents it removed (invariant 35).
 type AgentsReload struct {
 	config.AgentReload
+	// Source names the configuration the agents come from, for the log.
+	Source string
 	// Revoked names the removed agents whose tokens the list now refuses.
 	Revoked []string
 	// Failed is a removed agent the list could not take, with why: it is no
@@ -60,11 +62,12 @@ type removals struct {
 	// revokes it again. It is not retried here: a store that refused one write
 	// refuses every later one (invariant 17).
 	undurable map[string]time.Time
-	// recordStale is true after a failed write of the enrolled record.
+	// recordStale is true when the enrolled record is behind this memory: after
+	// a failed write, or once a removal only the store missed has aged out.
 	recordStale bool
 }
 
-// ReloadAgents reads the agents file again (config.Config.ReloadAgents,
+// ReloadAgents reads the agents file again (config.Config.RereadAgents,
 // invariant 33) and revokes every token an agent it removed still holds
 // (invariant 35), then retries any removal the list refused before, and keeps
 // the enrolled record current. This is the only way the agents file is read
@@ -72,7 +75,7 @@ type removals struct {
 // tokens working at every door until they expire, which is what stack-k8s
 // measured on 2026-12-10 (scripts/agents-have-one-reading.sh holds it).
 func (s *Server) ReloadAgents() (AgentsReload, bool) {
-	r, ok := s.Cfg.ReloadAgents()
+	r, ok := s.Cfg.RereadAgents()
 	// A reread that failed removed nobody (r.Removed is empty then); said here
 	// rather than left for a reader to work out.
 	var out AgentsReload
@@ -96,6 +99,7 @@ func (s *Server) ReloadAgents() (AgentsReload, bool) {
 		out.RecordErr = s.RecordEnrolled()
 	}
 	out.AgentReload = r
+	out.Source = s.Cfg.AgentsSource()
 	return out, ok || out.noteworthy()
 }
 
@@ -173,11 +177,13 @@ func (s *Server) RetryPendingRemovals() AgentsReload {
 		}
 	}
 	// A removal only the store missed has nothing left to record once every
-	// token it could match has expired.
+	// token it could match has expired; the record is then behind, so the next
+	// pass writes it rather than leaving a start to give the removal up again.
 	s.removals.mu.Lock()
 	for id, at := range s.removals.undurable {
 		if now.Sub(at) >= config.MaxTTL {
 			delete(s.removals.undurable, id)
+			s.removals.recordStale = true
 		}
 	}
 	s.removals.mu.Unlock()
@@ -202,6 +208,32 @@ func (s *Server) dropPending(id string) {
 	delete(s.removals.pending, id)
 }
 
+// removalPending names the first of parties whose removal the list has not
+// taken yet (it was full) and that the token naming them, issued at iat, must
+// not get past: every token while the agent is not enrolled, and one issued at
+// or before the removal once it is enrolled again, the at-or-before rule the
+// list's own entry will apply (invariant 7). The list does not refuse such a
+// party yet, and a delegation minted for it now would be dated after the
+// removal, which the retry, dated at the removal, would never cover. So the
+// exchange door and Cross App Access refuse it themselves until the list takes
+// it (invariant 35). The agent grant needs no such check: an agent that is not
+// enrolled does not authenticate there, and one enrolled again is issued a
+// token dated after its removal.
+func (s *Server) removalPending(parties []string, iat int64) (string, bool) {
+	s.removals.mu.Lock()
+	defer s.removals.mu.Unlock()
+	for _, id := range parties {
+		at, pending := s.removals.pending[id]
+		if !pending {
+			continue
+		}
+		if !s.Cfg.Agents.Enrolled(id) || iat <= at.Unix() {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 func (s *Server) recordStale() bool {
 	s.removals.mu.Lock()
 	defer s.removals.mu.Unlock()
@@ -212,12 +244,13 @@ func (s *Server) recordStale() bool {
 // agent was removed: the list, then the store, then the record. It returns the
 // list's refusal, the one failure that leaves the agent's tokens working.
 func (s *Server) revokeRemoved(id string, at time.Time, out *AgentsReload) error {
+	src := s.Cfg.AgentsSource()
 	e := revoke.Entry{
 		Subject:      id,
 		IssuedBefore: at.Unix(),
 		Expires:      at.Add(config.MaxTTL).Unix(),
-		Actor:        RemovalActor,
-		Reason:       RemovalReason,
+		Actor:        RemovalActor(src),
+		Reason:       RemovalReason(src),
 	}
 	if err := s.Revs.Add(e); err != nil {
 		if out.Failed == nil {
@@ -242,8 +275,8 @@ func (s *Server) revokeRemoved(id string, at time.Time, out *AgentsReload) error
 	s.emit("delegation_revoked", id, nil, map[string]any{
 		"jti":        "",
 		"subject":    id,
-		"actor":      RemovalActor,
-		"reason":     RemovalReason,
+		"actor":      e.Actor,
+		"reason":     e.Reason,
 		"expires":    e.Expires,
 		"revoked_by": "agents_file",
 		"durable":    durable,
@@ -256,17 +289,24 @@ func (s *Server) revokeRemoved(id string, at time.Time, out *AgentsReload) error
 // the enrolled record, revokes every agent the record names that the
 // configuration no longer enrols (an agent removed while the service was down
 // or across the restart), and records who is enrolled now. With no record yet
-// it revokes nobody. A record it cannot read refuses the start. A no-op when
+// it revokes nobody. A record it cannot read, or cannot write afterwards,
+// refuses the start. A pending moment later than now (a clock that stepped
+// back, or a hand-edited record) is taken as now: it cannot be allowed to
+// refuse tokens the agent is given after this start. A no-op when
 // EnrolledPath is unset, which is a service with no revocation store: there a
 // restart forgets every revocation anyway.
 func (s *Server) ReconcileEnrolled() (AgentsReload, error) {
 	if s.EnrolledPath == "" {
 		return AgentsReload{}, nil
 	}
+	if _, err := revoke.SweepEnrolledTemps(s.EnrolledPath); err != nil {
+		return AgentsReload{}, err
+	}
 	prev, found, err := revoke.LoadEnrolled(s.EnrolledPath)
 	if err != nil {
 		return AgentsReload{}, err
 	}
+	start := s.now()
 	var removed []string
 	if found {
 		now := map[string]bool{}
@@ -281,7 +321,11 @@ func (s *Server) ReconcileEnrolled() (AgentsReload, error) {
 		// Removals the list had not taken before the stop, each as of its own
 		// moment, whether or not the agent is enrolled again.
 		for id, at := range prev.Pending {
-			s.keepPending(id, time.Unix(at, 0))
+			moment := time.Unix(at, 0)
+			if moment.After(start) {
+				moment = start
+			}
+			s.keepPending(id, moment)
 		}
 	}
 	out := s.RevokeRemovedAgents(removed)
@@ -295,6 +339,7 @@ func (s *Server) ReconcileEnrolled() (AgentsReload, error) {
 	}
 	out.Expired = retry.Expired
 	out.Pending = s.PendingRemovals()
+	out.Source = s.Cfg.AgentsSource()
 	mergeStore(&out, retry)
 	if err := s.RecordEnrolled(); err != nil {
 		return out, err

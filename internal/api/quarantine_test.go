@@ -67,7 +67,7 @@ func TestAnAgentRemovedFromTheRegistryHasEveryLiveTokenRevoked(t *testing.T) {
 		t.Fatal("control: the token was revoked before the agent was removed")
 	}
 
-	a.srv.Cfg.Agents.Replace(withoutTriage(t)) // what config.ReloadAgents does
+	a.srv.Cfg.Agents.Replace(withoutTriage(t)) // what config.Config.RereadAgents does
 	got := a.srv.RevokeRemovedAgents([]string{triage})
 
 	if len(got.Revoked) != 1 || got.Revoked[0] != triage || len(got.Failed) != 0 {

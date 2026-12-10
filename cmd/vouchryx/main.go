@@ -94,6 +94,20 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		PeerReplay: xaa.NewReplayCache(),
 		Now:        time.Now,
 	}
+	// The events writer opens before the store, because the start revokes
+	// agents removed while it was down (ReconcileEnrolled, invariant 35) and
+	// those revocations belong on the bus like any other.
+	if cfg.EventsPath != "" {
+		w, err := event.NewWriter(cfg.EventsPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "vouchryx: refusing to start: events path %s: %v\n", cfg.EventsPath, err)
+			return 2
+		}
+		defer func() { _ = w.Close() }()
+		srv.Events = w
+	} else {
+		log.Printf("vouchryx: VOUCHRYX_EVENTS_PATH is unset, so no delegation is recorded on the bus")
+	}
 	if cfg.RevocationsPath != "" {
 		st, got, err := revoke.OpenStore(cfg.RevocationsPath, time.Now())
 		if err != nil {
@@ -134,17 +148,6 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		log.Printf("vouchryx: VOUCHRYX_REVOCATIONS_PATH is unset, so a restart forgets every revocation " +
 			"and a revoked token that has not expired works again, and an agent removed while this is down " +
 			"keeps the tokens it holds")
-	}
-	if cfg.EventsPath != "" {
-		w, err := event.NewWriter(cfg.EventsPath)
-		if err != nil {
-			fmt.Fprintf(stderr, "vouchryx: refusing to start: events path %s: %v\n", cfg.EventsPath, err)
-			return 2
-		}
-		defer func() { _ = w.Close() }()
-		srv.Events = w
-	} else {
-		log.Printf("vouchryx: VOUCHRYX_EVENTS_PATH is unset, so no delegation is recorded on the bus")
 	}
 
 	if cfg.XAAClients != nil {
@@ -222,19 +225,24 @@ func watchFiles(srv *api.Server, hup <-chan os.Signal) func() {
 	if cfg.AgentsPath() != "" {
 		files++
 	}
-	if files == 0 {
+	// With no file to watch the loop still runs while there is an enrolled
+	// record, because a removal the list could not take (it was full) is
+	// tried again on every pass (invariant 35).
+	if files == 0 && srv.EnrolledPath == "" {
 		return func() {}
 	}
 	var tick <-chan time.Time
 	stopTick := func() {}
 	if cfg.KeyReload == 0 {
 		log.Printf("vouchryx: VOUCHRYX_JWKS_RELOAD_SECONDS is 0, so %d watched file(s) are read at start and again only on SIGHUP; "+
-			"a provider that rotates its signing key is refused until then", files)
+			"a provider that rotates its signing key is refused until then, and a removal the revocation list "+
+			"could not take is tried again only then", files)
 		if cfg.PublishedPath() != "" {
 			log.Printf("vouchryx: and a change to %s is not published until then", config.PublishedVar)
 		}
 	} else {
-		log.Printf("vouchryx: re-reading %d watched file(s) every %v and on SIGHUP", files, cfg.KeyReload)
+		log.Printf("vouchryx: re-reading %d watched file(s) and retrying any pending removal every %v and on SIGHUP",
+			files, cfg.KeyReload)
 		t := time.NewTicker(cfg.KeyReload)
 		tick, stopTick = t.C, t.Stop
 	}
@@ -298,16 +306,16 @@ func logRemovals(r api.AgentsReload) {
 		case !r.Durable:
 			durable = "not kept across a restart, VOUCHRYX_REVOCATIONS_PATH is unset"
 		}
-		log.Printf("vouchryx: %s: removed %v; every token they hold is revoked as of now and refused by every door "+
-			"at its next poll of /v1/revocations; %s", config.AgentsFileVar, r.Revoked, durable)
+		log.Printf("vouchryx: %s: removed %v; every token they held at their removal is revoked and refused by every "+
+			"door at its next poll of /v1/revocations; %s", r.Source, r.Revoked, durable)
 	}
 	for id, err := range r.Failed {
 		log.Printf("vouchryx: %s: removed %s, which gets no new token, but its live tokens could NOT be revoked "+
-			"yet (%v); retried on every pass until the list takes it", config.AgentsFileVar, id, err)
+			"yet (%v); retried on every pass until the list takes it, and refused at the exchange until then", r.Source, id, err)
 	}
 	for _, id := range r.Expired {
 		log.Printf("vouchryx: %s: gave up the pending removal of %s: every token it could hold has expired",
-			config.AgentsFileVar, id)
+			r.Source, id)
 	}
 	if r.RecordErr != nil {
 		log.Printf("vouchryx: the enrolled record could not be written, so a restart would not see this pass's "+

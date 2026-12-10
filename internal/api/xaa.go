@@ -120,6 +120,11 @@ func (s *Server) tokenJWTBearer(w http.ResponseWriter, r *http.Request) {
 		deny("invalid_grant", "party_banned", map[string]any{"subject": e.Subject})
 		return
 	}
+	// Nor for an agent whose removal the list has not taken yet (invariant 35).
+	if id, ok := s.removalPending([]string{mappedSub, client.Agent}, result.IssuedAt); ok {
+		deny("invalid_grant", "removal_pending", map[string]any{"subject": id})
+		return
+	}
 
 	scope, err := xaa.NarrowScope(result.Scope, r.PostForm.Get("scope"))
 	if err != nil {
