@@ -333,8 +333,30 @@ fault "agents: main stops listening for SIGHUP" \
   fail ./scripts/agents-have-one-reading.sh
 
 fault "agents: main never reloads the agents" \
-  cmd/vouchryx/main.go 'if r, ok := cfg.ReloadAgents(); ok {' 'if r, ok := (config.AgentReload{}), false; ok {' \
+  cmd/vouchryx/main.go 'if r, ok := srv.ReloadAgents(); ok {' 'if r, ok := (api.AgentsReload{}), false; ok {' \
   fail ./scripts/agents-have-one-reading.sh
+
+# Rule 5 (invariant 35): the agents file is read again only through the server,
+# which revokes what a removed agent holds.
+fault "agents: main reloads the agents file around the server" \
+  cmd/vouchryx/main.go 'if r, ok := srv.ReloadAgents(); ok {' 'if r, ok := (api.AgentsReload{}), false; ok && cfg.ReloadAgents().Changed {' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: the server reloads and never revokes what was removed" \
+  internal/api/quarantine.go '	out := s.RevokeRemovedAgents(r.Removed)' '	out := s.RevokeRemovedAgents(nil)' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: the revocation survives only as a comment" \
+  internal/api/quarantine.go '	out := s.RevokeRemovedAgents(r.Removed)' '	out := AgentsReload{} // s.RevokeRemovedAgents(r.Removed)' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: the server reload is gone" \
+  internal/api/quarantine.go 'func (s *Server) ReloadAgents() (AgentsReload, bool) {' 'func (s *Server) reloadAgentsGone() (AgentsReload, bool) {' \
+  fail ./scripts/agents-have-one-reading.sh
+
+fault "agents: a comment beside the server reload" \
+  internal/api/quarantine.go '	out := s.RevokeRemovedAgents(r.Removed)' '	out := s.RevokeRemovedAgents(r.Removed) // cfg.ReloadAgents() is never called alone' \
+  pass ./scripts/agents-have-one-reading.sh
 
 fault "agents: ReloadAgents is gone" \
   internal/config/agentsfile.go 'func (c Config) ReloadAgents() (AgentReload, bool) {' 'func (c Config) reloadAgentsGone() (AgentReload, bool) {' \

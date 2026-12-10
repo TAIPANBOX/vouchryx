@@ -224,3 +224,50 @@ func TestRemovingNobodyRevokesNothing(t *testing.T) {
 		t.Fatalf("removing nobody revoked something: %+v, store %v", got, st.got)
 	}
 }
+
+// A removal names a party, and a door asks the list about every party of a
+// delegation's chain, root first (agent-stack-go delegation.Verify, tokenfuse's
+// own consumer): so a delegation issued with the removed agent as its actor is
+// refused too, not only the agent's own token.
+func TestADelegationNamingARemovedAgentInItsChainIsRefusedToo(t *testing.T) {
+	s := wallClockStand(t)
+	tok := s.firstHop(t, "")
+	claims := s.claimsOf(t, tok)
+	act := actOf(t, claims)
+	chain, err := delegation.Chain(claims["sub"].(string), &act)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jti, _ := claims["jti"].(string)
+	iat, _ := claims["iat"].(float64)
+	refusedByADoor := func() bool {
+		snap, err := delegation.ParseSnapshot(publicList(t, s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		revs := delegation.NewRevocations(time.Minute, delegation.FailClosed)
+		if err := revs.Install(snap, s.srv.now()); err != nil {
+			t.Fatal(err)
+		}
+		asks := revs.Hook(s.srv.now(), nil)
+		for _, party := range chain { // what delegation.Verify does after the signature
+			if asks(jti, party, int64(iat)) {
+				return true
+			}
+		}
+		return false
+	}
+	if strings.Join(chain, ",") != "user://acme/alice,agent://acme/triage" {
+		t.Fatalf("control: the chain is %v", chain)
+	}
+	if refusedByADoor() {
+		t.Fatal("control: the delegation was refused before its actor was removed")
+	}
+	s.srv.RevokeRemovedAgents([]string{"agent://acme/triage"})
+	if !refusedByADoor() {
+		t.Fatal("a delegation whose actor was removed from the registry is not refused by a door asking about its chain")
+	}
+	if _, ok := s.srv.Revs.RevokedAny(jti, chain, int64(iat), s.srv.now()); !ok {
+		t.Fatal("the exchange door would hand the delegation on although its actor was removed")
+	}
+}
