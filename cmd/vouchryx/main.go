@@ -20,6 +20,7 @@
 //	VOUCHRYX_TRUSTED_ISSUERS  `iss|aud|jwks-path[|unbound]` per line; optional once VOUCHRYX_AGENTS enrols an agent
 //	VOUCHRYX_SIGNING_KEYS_PUBLISHED  a JWK Set of public keys served beside the file key and never signing, optional, file mode only
 //	VOUCHRYX_JWKS_RELOAD_SECONDS  how often the key set files above are read again, default 30; 0 never
+//	VOUCHRYX_AGENTS_RELOAD_SECONDS  how often the agents file is read again, default 5; 0 only on SIGHUP
 //	VOUCHRYX_TTL_SECONDS      default 300, capped at one hour
 //	VOUCHRYX_EVENTS_PATH      agent-event NDJSON, optional
 //	VOUCHRYX_REVOCATIONS_PATH where revocations are kept across a restart, optional
@@ -28,7 +29,7 @@
 //	VOUCHRYX_XAA_REQUIRE_DPOP "true" or "false" (default), optional
 //	VOUCHRYX_ALLOWED_AUDIENCES audiences a token may be issued for, optional
 //	VOUCHRYX_AGENTS           agents issued their own credential, optional; unset closes client_credentials
-//	VOUCHRYX_AGENTS_FILE      the same table in a file, read again every VOUCHRYX_JWKS_RELOAD_SECONDS and on SIGHUP; not with VOUCHRYX_AGENTS;
+//	VOUCHRYX_AGENTS_FILE      the same table in a file, read again every VOUCHRYX_AGENTS_RELOAD_SECONDS and on SIGHUP; not with VOUCHRYX_AGENTS;
 //	                          a file of no agents enrols nobody, and a removed agent's tokens are revoked
 //	VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path` per cluster whose service-account tokens prove an agent
 package main
@@ -216,75 +217,102 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 }
 
 // watchFiles reads the files this service reads again for the life of the
-// process: the key set files of the trusted and workload issuers and of the
-// published keys every cfg.KeyReload (invariant 29), and the agents file
-// (invariant 33), and all of them at once on every value hup delivers. A
-// provider rotates its signing key while this runs, and an operator enrols an
-// agent while it runs; the file is the only way either reaches it, because
-// nothing here fetches from anywhere. The agents file is read through the
-// server, which revokes what a removed agent holds (invariant 35). It returns
-// the function that stops it.
+// process, on two intervals: the key set files of the trusted and workload
+// issuers and of the published keys every cfg.KeyReload (invariant 29), and the
+// agents file with the retry of a removal the revocation list could not take
+// every cfg.AgentsReload (invariants 33 and 35), and all of them at once on
+// every value hup delivers. A provider rotates its signing key while this
+// runs, and an operator enrols or removes an agent while it runs; the file is
+// the only way either reaches it, because nothing here fetches from anywhere.
+// The agents have an interval of their own because a removal is a quarantine
+// and waits for the next read. The agents file is read through the server,
+// which revokes what a removed agent holds (invariant 35). It returns the
+// function that stops it.
 func watchFiles(srv *api.Server, hup <-chan os.Signal) func() {
 	cfg := srv.Cfg
-	files := cfg.TrustedCount() + cfg.WorkloadCount()
+	keyFiles := cfg.TrustedCount() + cfg.WorkloadCount()
 	if cfg.PublishedPath() != "" {
-		files++
+		keyFiles++
 	}
-	if cfg.AgentsPath() != "" {
-		files++
-	}
-	// With no file to watch the loop still runs while there is an enrolled
+	// With no agents file the agents pass still runs while there is an enrolled
 	// record, because a removal the list could not take (it was full) is
 	// tried again on every pass (invariant 35).
-	if files == 0 && srv.EnrolledPath == "" {
+	watchAgents := cfg.AgentsPath() != "" || srv.EnrolledPath != ""
+	if keyFiles == 0 && !watchAgents {
 		return func() {}
 	}
-	var tick <-chan time.Time
-	stopTick := func() {}
-	if cfg.KeyReload == 0 {
-		log.Printf("vouchryx: VOUCHRYX_JWKS_RELOAD_SECONDS is 0, so %d watched file(s) are read at start and again only on SIGHUP; "+
-			"a provider that rotates its signing key is refused until then, a removal the revocation list "+
-			"could not take is tried again only then, and the revocation store is compacted only then", files)
-		if cfg.PublishedPath() != "" {
-			log.Printf("vouchryx: and a change to %s is not published until then", config.PublishedVar)
+	var keyTick, agentsTick <-chan time.Time
+	var stops []func()
+	if keyFiles > 0 {
+		if cfg.KeyReload == 0 {
+			log.Printf("vouchryx: VOUCHRYX_JWKS_RELOAD_SECONDS is 0, so %d watched file(s) are read at start and again only on SIGHUP; "+
+				"a provider that rotates its signing key is refused until then", keyFiles)
+			if cfg.PublishedPath() != "" {
+				log.Printf("vouchryx: and a change to %s is not published until then", config.PublishedVar)
+			}
+		} else {
+			log.Printf("vouchryx: re-reading %d watched file(s) every %v and on SIGHUP", keyFiles, cfg.KeyReload)
+			t := time.NewTicker(cfg.KeyReload)
+			keyTick = t.C
+			stops = append(stops, t.Stop)
 		}
-	} else {
-		log.Printf("vouchryx: re-reading %d watched file(s) and retrying any pending removal every %v and on SIGHUP",
-			files, cfg.KeyReload)
-		t := time.NewTicker(cfg.KeyReload)
-		tick, stopTick = t.C, t.Stop
+	}
+	if watchAgents {
+		if cfg.AgentsReload == 0 {
+			log.Printf("vouchryx: VOUCHRYX_AGENTS_RELOAD_SECONDS is 0, so the agents file is read at start and again only on SIGHUP; " +
+				"a removal the revocation list could not take is tried again, and the revocation store is compacted, only then")
+		} else {
+			log.Printf("vouchryx: re-reading the agents file, retrying any pending removal and compacting the revocation store when due, every %v and on SIGHUP",
+				cfg.AgentsReload)
+			t := time.NewTicker(cfg.AgentsReload)
+			agentsTick = t.C
+			stops = append(stops, t.Stop)
+		}
 	}
 	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stopped)
-		loopReloads(srv, tick, nil, hup, done)
+		loopReloads(srv, keyTick, agentsTick, hup, done)
 	}()
 	// Stopping waits for the pass in flight, so no pass runs while the store
 	// it compacts is being closed.
-	return func() { stopTick(); close(done); <-stopped }
+	return func() {
+		for _, stop := range stops {
+			stop()
+		}
+		close(done)
+		<-stopped
+	}
 }
 
-// loopReloads runs a pass on every tick and every hang-up until done closes. A
-// nil tick never fires, which is what VOUCHRYX_JWKS_RELOAD_SECONDS=0 means.
-func loopReloads(srv *api.Server, tick, agentsTick <-chan time.Time, hup <-chan os.Signal, done <-chan struct{}) {
+// loopReloads runs the key set pass on every keyTick, the agents pass on every
+// agentsTick and both on every hang-up until done closes. A nil tick never
+// fires, which is what VOUCHRYX_JWKS_RELOAD_SECONDS=0 and
+// VOUCHRYX_AGENTS_RELOAD_SECONDS=0 mean.
+func loopReloads(srv *api.Server, keyTick, agentsTick <-chan time.Time, hup <-chan os.Signal, done <-chan struct{}) {
 	for {
 		select {
 		case <-done:
 			return
-		case <-tick:
-			logReloads(srv)
+		case <-keyTick:
+			logKeyReloads(srv)
 		case <-agentsTick:
-			logReloads(srv)
+			logAgentReloads(srv)
 		case <-hup:
 			logReloads(srv)
 		}
 	}
 }
 
-// logReloads is one pass of the watcher: every watched file read again, and
-// what changed, failed or recovered said once, and every revocation a removed
-// agent led to said by name.
+// logReloads is the pass a hang-up runs: the key set pass and the agents pass.
 func logReloads(srv *api.Server) {
+	logKeyReloads(srv)
+	logAgentReloads(srv)
+}
+
+// logKeyReloads is the key set files' pass: every one read again, and what
+// changed, failed or recovered said once.
+func logKeyReloads(srv *api.Server) {
 	cfg := srv.Cfg
 	for _, r := range cfg.ReloadKeys() {
 		switch {
@@ -296,6 +324,11 @@ func logReloads(srv *api.Server) {
 			log.Printf("vouchryx: %s: the key set file of %s at %s is usable again", r.Name, r.Iss, r.Path)
 		}
 	}
+}
+
+// logAgentReloads is the agents pass: the agents file read again, every
+// revocation a removed agent led to said by name, then the store's upkeep.
+func logAgentReloads(srv *api.Server) {
 	if r, ok := srv.ReloadAgents(); ok {
 		switch {
 		case r.Err != nil:

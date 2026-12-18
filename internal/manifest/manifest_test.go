@@ -1124,6 +1124,7 @@ func TestAnAgentIsEnrolledInTheRealBinaryWithoutARestart(t *testing.T) {
 	delete(full, "VOUCHRYX_TRUSTED_ISSUERS")
 	full["VOUCHRYX_AGENTS_FILE"] = agentsPath
 	full["VOUCHRYX_JWKS_RELOAD_SECONDS"] = "0"
+	full["VOUCHRYX_AGENTS_RELOAD_SECONDS"] = "0"
 	env := []string{}
 	for k, v := range full {
 		env = append(env, k+"="+v)

@@ -367,6 +367,10 @@ func FromEnv() (Config, error) {
 	if c.KeyReload, err = keyReloadFromEnv(raw, set); err != nil {
 		return c, err
 	}
+	raw, set = os.LookupEnv("VOUCHRYX_AGENTS_RELOAD_SECONDS")
+	if c.AgentsReload, err = agentsReloadFromEnv(raw, set); err != nil {
+		return c, err
+	}
 
 	// A malformed but non-empty VOUCHRYX_XAA_REQUIRE_DPOP is refused
 	// unconditionally, the same "malformed is not well-formed" discipline

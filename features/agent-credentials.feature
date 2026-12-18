@@ -260,6 +260,18 @@ Feature: An agent's own credential, and stopping an agent with one action
     When a new agent is added to the file and the process is sent a hang-up
     Then the same process issues the new agent its token, and a broken file read on the next hang-up leaves both agents enrolled
 
+  # @test:TestTheAgentsTickReadsTheAgentsFileAndLeavesTheKeySetsAlone
+  Scenario: A removal from the agents file waits for the agents interval and not the key set interval
+    Given a running service with an agents file, a key set file and an interval of its own for each
+    When the agents interval elapses after both files changed
+    Then the agents file is read and the key set file is not
+
+  # @test:TestTheAgentsReloadIntervalIsReadAndAMalformedOneRefusesToStart
+  Scenario: The agents interval defaults to five seconds and a malformed one refuses the start
+    Given VOUCHRYX_AGENTS_RELOAD_SECONDS unset, 0, a whole number of seconds up to a day, or malformed
+    When the service reads its configuration
+    Then unset is five seconds, 0 is a hang-up only, and a malformed value refuses the start naming the variable
+
   # @test:TestAnAgentAddedToTheFileIsEnrolledAfterAReload
   Scenario: An agent added to the agents file is enrolled on the next reread
     Given a service whose agents file enrols one agent
