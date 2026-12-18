@@ -225,11 +225,13 @@ func TestAClosedJournalTakesNoWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = j.Close()
-	if err := j.Append(Record{Action: ActionBan}); err == nil {
-		t.Fatal("a closed journal took a write")
+	// Closed, not broken: a write to the released file would fail too, but
+	// it would then report a failed write that never happened.
+	if err := j.Append(Record{Action: ActionBan}); !errors.Is(err, errClosed) {
+		t.Fatalf("a closed journal answered %v, want that it is closed", err)
 	}
-	if j.Broken() == nil {
-		t.Fatal("a closed journal says it takes writes")
+	if err := j.Broken(); !errors.Is(err, errClosed) {
+		t.Fatalf("a closed journal says %v, want that it is closed", err)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatalf("a second close failed: %v", err)
