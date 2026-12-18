@@ -312,3 +312,44 @@ func (l *List) Bans() []Entry {
 	sort.Slice(out, func(i, j int) bool { return out[i].Subject < out[j].Subject })
 	return out
 }
+
+// Snapshot is what the store must hold for a reopen at now to restore this
+// list, the set OpenStore writes when it compacts at start: every active
+// entry, carrying the ban flag only where it is the subject's standing ban (a
+// replaced ban is an ordinary subject revocation, and so is a lifted one), and
+// every standing ban not written as one of those. One ban line per subject,
+// so the order a reopen reads them in cannot pick the wrong one.
+//
+// Which bans stand is decided by l.bans, never by the clock: a reader that
+// asked Active a second later than now (a door polling, an exchange) may
+// already have pruned a ban's entry whose expiry now has not reached, and a
+// clock that stepped back does the same. A ban decided by time would then be
+// in neither half, and the compaction would erase from disk a ban this process
+// still enforces.
+func (l *List) Snapshot(now time.Time) []Entry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Entry, 0, len(l.entries)+len(l.bans))
+	written := map[string]bool{}
+	for _, e := range l.entries {
+		if e.Expires <= now.Unix() {
+			continue
+		}
+		if e.Ban {
+			if b, ok := l.bans[e.Subject]; !ok || b != e || written[e.Subject] {
+				e.Ban = false
+			} else {
+				written[e.Subject] = true
+			}
+		}
+		out = append(out, e)
+	}
+	var standing []Entry
+	for subject, b := range l.bans {
+		if !written[subject] {
+			standing = append(standing, b)
+		}
+	}
+	sort.Slice(standing, func(i, j int) bool { return standing[i].Subject < standing[j].Subject })
+	return append(out, standing...)
+}

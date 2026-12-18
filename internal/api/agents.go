@@ -399,14 +399,11 @@ func (s *Server) liftHandler(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "invalid_request", "subject_not_banned", map[string]any{"subject": body.Subject})
 		return
 	}
-	if s.Store != nil {
-		if err := s.Store.Append(revoke.Entry{Subject: body.Subject, Actor: body.Actor, Reason: body.Reason, Lift: true}); err != nil {
-			refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "lift_not_durable",
-				map[string]any{"detail": err.Error(), "subject": body.Subject})
-			return
-		}
+	if err := s.recordLift(revoke.Entry{Subject: body.Subject, Actor: body.Actor, Reason: body.Reason, Lift: true}); err != nil {
+		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "lift_not_durable",
+			map[string]any{"detail": err.Error(), "subject": body.Subject})
+		return
 	}
-	s.Revs.Lift(body.Subject)
 	log.Printf("vouchryx: ban lifted: subject=%q actor=%q reason=%q lifted_by=%q durable=%v",
 		body.Subject, body.Actor, body.Reason, keyActor, s.Store != nil)
 	writeJSON(w, http.StatusOK, map[string]any{"lifted": true, "durable": s.Store != nil})

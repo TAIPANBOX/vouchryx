@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-709-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-735-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -756,10 +756,10 @@ line, both written every time.
 
 ## Testing
 
-487 tests. Tier T3: these are authorization decisions where a wrong answer is
+513 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 709 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 735 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -806,6 +806,26 @@ refusal logged under another reason, and the same for Cross App Access and the
 agent grant's workload assertion. The tests move the clock between the
 revocation and the exchange (0, 1, 29, 59 and 61 seconds), because a clock
 frozen across both let a rule that held for one second pass them.
+
+**The revocation store (invariants 17 and 38) is held by 33 named mutants,
+each killed by the test named beside it in `scripts/store-mutants.sh`**, which
+CI runs on every pull request the same way: the snapshot dropping a standing
+ban or keeping a lifted one, the compaction's snapshot and each (list, store)
+pair taken outside the one lock that orders them, the append handle left on the
+replaced file, a failed compaction clearing the store's refusal and a
+successful one keeping it, a failed reopen appending to the replaced file, the
+lock skipped or taken on the data file the rename replaces, each half of when a
+compaction is due, the count not kept or not reset, the start's sweep of a
+crashed compaction's temporaries removing nothing or too much, the pass
+compacting regardless or never, the removals it made durable kept as
+undurable, the watcher never compacting, a lift lifting nothing, a standing
+ban written by the clock rather than by what memory holds, the byte bar
+measured from zero or never moved, a closed broken store left compactable, a
+directory that cannot be synced while running ignored, the lock not kept or a
+removed lock file not noticed or not said, and the signer built before the
+store is this process's own. The lock
+against a second built binary and its release by SIGKILL are held by
+`internal/manifest`.
 
 **The removal of an agent (invariant 35) is held by 54 named mutants, each
 killed by the test named beside it in `scripts/quarantine-mutants.sh`**, which
@@ -933,6 +953,8 @@ staticcheck ./...
 ./scripts/every-issuance-checks-the-ban.sh
 ./scripts/every-subject-exchange-asks-the-marker.sh
 ./scripts/agents-have-one-reading.sh
+./scripts/quarantine-mutants.sh
+./scripts/store-mutants.sh
 ./scripts/gates-have-teeth.sh    # needs a clean tree
 ```
 
@@ -972,10 +994,36 @@ How this version works, and where each claim was run.
   exchange; the agents of this site carry on. Each site's `VOUCHRYX_ISSUER` has
   to be its own: a peer line naming this service's own issuer refuses the start.
 
-- **The revocation store is a local file**: no replication, no cross-instance
-  sharing, compacted only at start (a long-running process under heavy
-  revocation grows it until the next start), and fsync ordering is held by
-  reading the code.
+- **One instance per revocation store, by construction** (invariant 38). The
+  store is a local file and the process that opens it holds an exclusive lock
+  on `VOUCHRYX_REVOCATIONS_PATH.lock` for its life; a second process started on
+  the same path refuses to start with exit code 2 and names the path. There is
+  no replication and no sharing between instances: two would each answer for
+  revocations the other cannot see, and the replay caches and the keyryx
+  working key are per process too. High availability is a restart, not a
+  replica (both launchers run one instance; stack-k8s uses `Recreate` on a
+  `ReadWriteOnce` claim). The lock is `flock`, so the kernel releases it when
+  the process dies, SIGKILL included. On a network filesystem it is only as
+  good as that filesystem's `flock`: NFS mounted with `nolock` or
+  `local_lock=flock` keeps the lock on one node, so two nodes can each hold it.
+  The lock is taken on the path as given, so two paths that reach one file
+  through a symlink or a bind mount each get their own lock: give every
+  instance the same path. A volume this process cannot write fails closed:
+  the lock file cannot be created and the start is refused. The lock file
+  stays beside the store: never remove it while the service runs; if it is
+  removed or replaced, the watcher's pass logs a WARNING that one process per
+  store is no longer enforced. The store is compacted while the service runs,
+  on the watcher's pass (every `VOUCHRYX_JWKS_RELOAD_SECONDS`, and only on
+  SIGHUP when that is `0`), once the lines appended since the last rewrite
+  reach the larger of 1,000 and twice the live entries, or the file reaches
+  the larger of 4 MiB and twice the size the last rewrite left, and at once
+  after a write the disk refused: a store that refused one write answers
+  `503 revocation_not_durable` to every later one until that compaction, which
+  writes everything memory holds and takes writes again (invariant 17). While
+  running, a compaction whose directory cannot be synced after its rename
+  leaves the store refusing writes until the next one succeeds; at the start
+  that sync is best effort, because the file it replaces holds every entry
+  the new one does. fsync ordering is held by reading the code.
 - **The DPoP replay cache is in memory too**, bounded by a 60-second window. For
   one window after a restart, a captured proof could be replayed once.
 - **Two enforcement points verify these tokens on a request path.** TokenFuse's

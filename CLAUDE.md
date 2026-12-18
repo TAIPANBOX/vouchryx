@@ -422,8 +422,59 @@ not a convenience.
     and logged. The list takes the entry BEFORE the disk does, so a revocation the disk
     refused is in force in this process while the caller gets 503
     (`revocation_not_durable`) and the event says `durable: false`; after one failed
-    write the store refuses every later one, so a torn line is always the last.
+    write the store refuses every later one until the next compaction succeeds (below),
+    so a torn line is always the last.
     Unset, the service says at startup that a restart forgets.
+
+    **Compacted while running, and a compaction never loses a write a caller was
+    told about nor brings back a lifted ban.** `@claude 2026-12-18`: the design
+    is this repository's, open to reversal. The watcher's pass
+    (`cmd/vouchryx` `logReloads`) asks `api.Server.CompactStore`, which compacts
+    once the lines appended since the last rewrite reach the larger of 1,000
+    and twice the live entries, or the file reaches the larger of 4 MiB and
+    twice what the last rewrite left, or the store has refused a write
+    (`revoke.Store.Due`); a closed store is never due and never compacted. The
+    file is rewritten from memory (`revoke.List.Snapshot`: every active entry,
+    the ban flag only on a subject's standing ban, and every ban memory holds
+    whose own line it does not write, decided by what memory holds and never
+    by the clock, because a reader prunes the list outside `storeMu` at its own
+    clock) through the same temporary, sync, rename and directory sync, and the
+    append handle is reopened on the new file; a reopen that fails, or a
+    directory that cannot be synced, leaves the store refusing writes rather
+    than appending to a file no restart reads or a crash could undo. A revocation is list then disk and a lift is disk then list,
+    so each (list, store) pair, a removal's included (invariant 35), and each
+    compaction hold one lock (`Server.storeMu`, `internal/api/store.go`): a
+    snapshot taken inside a lift's pair would rewrite the file with the ban and
+    without the lift, and one taken inside a revocation's pair would leave the
+    revocation in a file the rename replaced. A compaction that succeeds writes
+    every entry memory holds, the ones the disk refused included, so it clears
+    the refusal: the store takes writes again at the next pass instead of
+    answering 503 until a restart, and the removals the store had refused leave
+    the enrolled record's pending list. A compaction that fails before its
+    rename leaves the old file and the store as they were. The temporaries are
+    named after the store (`.<file>.compact-*`) and a start removes the ones a
+    crash left.
+    *(tests: `TestTheStoreIsCompactedWhileRunningAndKeepsEveryLiveEntry`,
+    `TestAWriteAfterACompactionReachesTheFileThePathNames`,
+    `TestAStoreThatRefusedAWriteRecoversAtTheNextCompaction`,
+    `TestACompactionThatFailsLeavesTheOldFileAndSaysSo` (a sweep failing each
+    step in turn), `TestAFailedCompactionDoesNotRecoverABrokenStore`,
+    `TestACompactionCutShortAtEveryByteLeavesTheOldFile`,
+    `TestTheStartSweepsOnlyThisStoresTemporaries`,
+    `TestACompactionIsDueAfterEnoughLinesOrBytesOrAFailedWrite`,
+    `TestTheSnapshotIsWhatAReopenRestores`,
+    `TestASnapshotKeepsABanWhoseEntryAReaderPrunedFirst`,
+    `TestAClosedStoreIsNeverCompactedEvenWhenBroken`,
+    `TestALargeLiveSetIsNotDueAgainRightAfterItsCompaction` (`internal/revoke`);
+    `TestACompactionBetweenALiftsWriteAndItsEffectDoesNotBringTheBanBack`,
+    `TestARevocationDuringACompactionIsNotLostByIt`,
+    `TestARevocationRacingACompactionSurvivesARestart` (two hundred writers),
+    `TestACompactionMakesWhatTheStoreRefusedDurable`,
+    `TestAStoreIsCompactedOnlyWhenDue` (`internal/api`);
+    `TestAPassCompactsADueStoreAndSaysSo` (`cmd/vouchryx`); mutants:
+    `scripts/store-mutants.sh`, run by CI on every pull request. Scenarios:
+    `features/delegation.feature`)*
+
     *(tests: `TestARevocationSurvivesARealRestart` (the real binary, SIGKILL, red on the
     unfixed code), `TestARevocationTheDiskRefusedAnswers503AndStaysInForce`,
     `TestADurableRevocationIsOnTheStoreWhenItIsAnswered`,
@@ -1317,10 +1368,13 @@ not a convenience.
     `config.MaxTTL` is given up and logged, because nothing it could match is
     still valid. A removal the list took and the store refused is in force here
     and forgotten by a restart, so it is kept for the record (below) and the
-    next start revokes it again; it is not retried in this process, because a
-    store that refused one write refuses every later one (invariant 17); once
-    every token it could match has expired the record is behind, and the next
-    pass rewrites it, as it does after any failed write of the record.
+    next start revokes it again; it is not appended again in this process,
+    because a store that refused one write refuses every later one until the
+    next compaction succeeds (invariant 17), and that compaction, which writes
+    everything memory holds, makes it durable and takes it off the record's
+    pending list; once every token it could match has expired the record is
+    behind, and the next pass rewrites it, as it does after any failed write of
+    the record.
 
     **A pending removal is refused at the door until the list takes it.** While
     the list has not taken it, the list does not refuse the removed agent, and a
@@ -1450,6 +1504,48 @@ not a convenience.
     `scripts/quarantine-mutants.sh` are each red against its named test.
     Scenarios:
     `features/agent-credentials.feature`)*
+
+38. **One process owns a revocation store, and a second refuses to start.**
+    `@claude 2026-12-18`: the design is this repository's, open to reversal, and
+    the single instance is the shape recommended for 1.0 with high availability
+    left to a later major version. `revoke.OpenStore` takes an exclusive,
+    non-blocking `flock` on `VOUCHRYX_REVOCATIONS_PATH.lock` BEFORE it reads or
+    rewrites the store, and holds it for the life of the process; a second
+    process on the same path gets `revoke.ErrStoreInUse`, names the path and
+    the lock, and exits 2 (invariant 8) without having touched the file. More
+    than one instance is not merely unreplicated, it is wrong: a revocation
+    posted to one is unknown to the other, doors polling both through one
+    address alternate between two lists, every replay cache bound doubles, each
+    keyryx-mode instance holds its own working key, and invariant 7's
+    at-or-before rule assumes one clock stamps the token and the revocation.
+    The lock is a file of its own because a compaction replaces the data file
+    by rename, and a lock on the replaced file would leave the new one free.
+    `flock` is released by the kernel however the process ends, so a SIGKILL
+    leaves no stale lock (a PID file would). The lock file is never removed.
+    On a platform without `flock` the store refuses to open. On a network
+    filesystem the lock is only as good as that filesystem's `flock`, which is
+    in README Limits, with the other ways a lock can exclude less than it seems
+    to (two paths to one file, NFS `nolock`). The lock is held by the open
+    file the store keeps for its life; a lock file removed or replaced while
+    the service runs is noticed by the watcher's pass (`Store.LockIntact`) and
+    logged as a WARNING on every pass. The store opens, and so takes the lock,
+    before the signer is built: in keyryx mode building it asks Keyryx for a
+    working key, and a second process refused at the lock asks nobody for
+    anything. Stopping the watcher waits for the pass in flight, and a store
+    once closed is never compacted, broken or not, because the next owner may
+    hold its file. Multi-instance sharing needs a shared store, shared
+    replay caches, one working key across processes and a rule for two clocks,
+    and is a design of its own, not a setting.
+    *(tests: `TestASecondOpenOfTheSameStoreIsRefusedAndTouchesNothing`,
+    `TestClosingTheStoreReleasesItsLock`, `TestTheLockOutlivesACompaction`,
+    `TestARemovedLockFileIsNoticed`, `TestAClosedStoreIsNeverCompactedEvenWhenBroken`
+    (`internal/revoke`); `TestASecondStartOnAHeldStoreRefusesBeforeItAsksKeyryx`,
+    `TestAPassSaysWhenTheStoresLockIsNoLongerInPlace` (`cmd/vouchryx`);
+    `TestASecondProcessOnTheSameStoreRefusesToStart` and
+    `TestTheLockIsReleasedByAKill` (`internal/manifest`, two built binaries on
+    one store, the second refused with exit 2 naming the path; the first killed
+    with SIGKILL and the next one started); mutants S11, S12, S28 and S30 to
+    S33 of `scripts/store-mutants.sh`. Scenarios: `features/delegation.feature`)*
 
 ## Distribution
 

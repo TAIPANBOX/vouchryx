@@ -424,6 +424,22 @@ fault "clock mutants: a comment beside the mutated text" \
   pass ./scripts/clock-mutants.sh
 unset CLOCK_MUTANTS
 
+# The revocation store's named mutants (invariants 17 and 38), the same three
+# cases: S19 alone, so each case runs one package's tests.
+export STORE_MUTANTS=S19
+fault "store mutants: the named test stops checking what its mutant breaks" \
+  internal/revoke/compact_test.go '		t.Fatalf("the start removed another store'"'"'s temporary: %v", err)' '		_ = err' \
+  fail ./scripts/store-mutants.sh
+
+fault "store mutants: the mutated text moved, so the mutant measures nothing" \
+  internal/revoke/store.go '		if strings.HasPrefix(n.Name(), prefix) {' '		if prefix != "" && strings.HasPrefix(n.Name(), prefix) {' \
+  fail ./scripts/store-mutants.sh
+
+fault "store mutants: a comment beside the mutated text" \
+  internal/revoke/store.go '// sweepTemps removes what a compaction cut short' '// sweepTemps removes (only) what a compaction cut short' \
+  pass ./scripts/store-mutants.sh
+unset STORE_MUTANTS
+
 # Rule 4 (invariant 34): a verified workload names only the agent bound to the
 # issuer that verified it.
 fault "agents: the grant maps a workload by its subject alone" \

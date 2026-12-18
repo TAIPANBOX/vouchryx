@@ -56,6 +56,10 @@
         "missing_required_exit_code": 2
       },
       "declared": {
+        "instances": {
+          "value": 1,
+          "why": "one process owns a revocation store (CLAUDE.md invariant 38): with VOUCHRYX_REVOCATIONS_PATH set, a second process on the same path refuses to start with exit 2, which internal/manifest's TestASecondProcessOnTheSameStoreRefusesToStart proves against the built binary. Declared rather than checked because what a launcher must never do (run two replicas, or two that share no store and so disagree about what is revoked) is a property of the launcher, and high availability here is a restart, not a replica"
+        },
         "role": {
           "value": "the delegation plane: RFC 8693 token exchange, an agent's own short-lived credential (client_credentials), and the revocation list every enforcement point polls",
           "why": "a sentence about purpose is not a property of the source"

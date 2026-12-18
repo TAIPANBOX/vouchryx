@@ -629,3 +629,81 @@ Feature: A delegation that can be proved, and ended
     Given a clock that moves on by a second each time it is read
     When a delegation is exchanged
     Then the token's issued-at is the instant the exchange asked the revocation list, not a later reading
+
+  # @test:TestASecondProcessOnTheSameStoreRefusesToStart
+  Scenario: A second service on the same revocation store refuses to start
+    Given a running service that keeps its revocations in a store
+    When a second service is started on the same store
+    Then the second one refuses to start, names the store, and the first keeps answering
+
+  # @test:TestTheLockIsReleasedByAKill
+  Scenario: A service that was killed leaves no lock behind
+    Given a running service that keeps its revocations in a store
+    When it is killed without warning and a new one is started on the store
+    Then the new one starts
+
+  # @test:TestTheStoreIsCompactedWhileRunningAndKeepsEveryLiveEntry
+  Scenario: The revocation store is compacted while the service runs
+    Given a store holding live revocations and expired ones
+    When it is compacted while the service runs
+    Then it holds exactly the live revocations, and a restart restores every one of them
+
+  # @test:TestACompactionBetweenALiftsWriteAndItsEffectDoesNotBringTheBanBack
+  Scenario: A compaction never brings a lifted ban back
+    Given a banned agent whose ban is being lifted
+    When the store is compacted while the lift is being written
+    Then the compaction waits for the lift, and after a restart the agent is not banned
+
+  # @test:TestARevocationDuringACompactionIsNotLostByIt
+  Scenario: A revocation made during a compaction is not lost by it
+    Given a compaction of the store in progress
+    When a revocation and an agent's removal are made at the same moment
+    Then both wait for the compaction, are answered as durable, and are restored by a restart
+
+  # @test:TestAStoreThatRefusedAWriteRecoversAtTheNextCompaction
+  Scenario: A store that refused a write takes writes again after the next compaction
+    Given a store that refused a write, so every later revocation is answered as not durable
+    When the next compaction succeeds
+    Then the store takes writes again, and the revocation it had refused is on disk
+
+  # @test:TestACompactionThatFailsLeavesTheOldFileAndSaysSo
+  Scenario: A compaction that fails leaves the store whole
+    Given a compaction that fails at any one of its steps
+    When the store is reopened
+    Then it holds every revocation it held before, and the failure was reported
+
+  # @test:TestACompactionCutShortAtEveryByteLeavesTheOldFile
+  Scenario: A crash during a compaction leaves the old store and nothing beside it
+    Given a crash while a compaction was writing, at any byte
+    When the service starts again
+    Then it reads the store as it was before the compaction and removes what the crash left
+
+  # @test:TestASnapshotKeepsABanWhoseEntryAReaderPrunedFirst
+  Scenario: A compaction keeps a ban that still stands, whatever the clock says
+    Given a banned agent whose ban's revocation entry a reader already dropped as expired
+    When the store is compacted
+    Then the ban is in the new file, and after a restart the agent is still banned
+
+  # @test:TestAClosedStoreIsNeverCompactedEvenWhenBroken
+  Scenario: A store that was closed is never compacted
+    Given a store that refused a write and was then closed, and another service now owns the file
+    When the closed store is asked to compact
+    Then it refuses, and the other service's file is unchanged
+
+  # @test:TestALargeLiveSetIsNotDueAgainRightAfterItsCompaction
+  Scenario: A large live set does not make every pass rewrite the store
+    Given a store just compacted to more live revocations than the byte threshold
+    When the watcher asks whether a compaction is due
+    Then it is not due until the file has grown to twice that size
+
+  # @test:TestASecondStartOnAHeldStoreRefusesBeforeItAsksKeyryx
+  Scenario: A second service on a held store asks Keyryx for nothing
+    Given a running service that keeps its revocations in a store, signing with keys Keyryx certifies
+    When a second service is started on the same store
+    Then it refuses to start before it asks Keyryx for a working key
+
+  # @test:TestAPassSaysWhenTheStoresLockIsNoLongerInPlace
+  Scenario: A lock file removed while the service runs is reported
+    Given a running service whose store's lock file was removed
+    When the watcher makes its next pass
+    Then the log warns that one service per store is no longer enforced
