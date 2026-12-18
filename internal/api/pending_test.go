@@ -49,7 +49,9 @@ func TestAnAgentEnrolledAgainWhileItsRemovalIsPendingIsNotRefused(t *testing.T) 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("a token the agent held at its pending removal was exchanged after it was enrolled again: %d %s", w.Code, w.Body)
 	}
-	s.now = s.now.Add(time.Second)
+	// The credential is another issuer's, so it is given after the removal
+	// only once minted past the skew after it (invariant 14).
+	s.now = s.now.Add(61 * time.Second)
 	later := s.now
 	s.srv.Now = func() time.Time { return later }
 	w, _ = s.exchange(t, s.input(t, "user://acme/alice", nil), s.actor(t, "agent://acme/triage", nil), s.proof(t, "hop-back"))

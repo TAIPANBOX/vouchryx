@@ -211,7 +211,10 @@ func TestRevokingAnAgentInsideTheChainStopsTheHandOffButNotAReissue(t *testing.T
 		t.Fatalf("refused, but not for the revocation:\n%s", buf.String())
 	}
 	// A fresh delegation naming triage AFTER the revocation is not banned:
-	// revoking is not banning (invariant 7).
+	// revoking is not banning (invariant 7). Its credential comes from another
+	// issuer, so it is fresh only once minted past the skew after the
+	// revocation (invariant 14).
+	s.now = s.now.Add(60 * time.Second)
 	w, b = s.exchange(t, s.input(t, "user://acme/alice", nil), s.actor(t, "agent://acme/triage", nil), s.proof(t, "r-4"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("a fresh delegation to the revoked agent, issued after the revocation, was refused: %d %v", w.Code, b)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
+	"github.com/TAIPANBOX/vouchryx/internal/numericdate"
 )
 
 // RequiredTyp is the JWS header `typ` draft-ietf-oauth-identity-assertion-
@@ -35,6 +36,8 @@ var (
 	ErrMissingClaims    = errors.New("xaa: the assertion is missing exp, iat or jti")
 	ErrBadJTI           = errors.New("xaa: the assertion's jti is not 1 to 256 printable ASCII characters")
 	ErrIatInFuture      = errors.New("xaa: the assertion's iat is too far in the future")
+	ErrNotYetValid      = errors.New("xaa: the assertion's nbf is too far in the future")
+	ErrBadNumericDate   = errors.New("xaa: the assertion's iat, exp or nbf is not a NumericDate")
 	ErrExpired          = errors.New("xaa: the assertion has expired")
 	ErrTooLongLived     = errors.New("xaa: the assertion outlives its own one hour cap")
 )
@@ -95,6 +98,16 @@ func VerifyIDJAG(assertion, expectedAud, clientID string, find FindIssuerFunc, r
 		return Assertion{}, ErrWrongClient
 	}
 
+	// A date claim that is present must read as one (internal/numericdate);
+	// a huge value once wrapped negative and passed the skew and the lifetime
+	// cap below.
+	for _, claim := range []string{"iat", "exp", "nbf"} {
+		if raw, present := claims[claim]; present {
+			if _, ok := asUnix(raw); !ok {
+				return Assertion{}, ErrBadNumericDate
+			}
+		}
+	}
 	iat, iatOK := asUnix(claims["iat"])
 	exp, expOK := asUnix(claims["exp"])
 	jti, _ := claims["jti"].(string)
@@ -110,8 +123,14 @@ func VerifyIDJAG(assertion, expectedAud, clientID string, find FindIssuerFunc, r
 	if !usableJTI(jti) {
 		return Assertion{}, ErrBadJTI
 	}
-	if time.Unix(iat, 0).After(now.Add(MaxSkew)) {
+	latest := now.Unix() + int64(MaxSkew/time.Second)
+	if iat > latest {
 		return Assertion{}, ErrIatInFuture
+	}
+	// nbf is optional (RFC 7519 4.1.5), held to the same skew as iat; one that
+	// is present and cannot be read was refused above.
+	if nbf, ok := asUnix(claims["nbf"]); ok && nbf > latest {
+		return Assertion{}, ErrNotYetValid
 	}
 	if now.Unix() >= exp {
 		return Assertion{}, ErrExpired
@@ -212,11 +231,7 @@ func audienceMatches(aud any, want string) bool {
 }
 
 func asUnix(v any) (int64, bool) {
-	f, ok := v.(float64)
-	if !ok {
-		return 0, false
-	}
-	return int64(f), true
+	return numericdate.Read(v)
 }
 
 // MaxJTILength bounds an assertion's jti, which the replay cache keeps in
