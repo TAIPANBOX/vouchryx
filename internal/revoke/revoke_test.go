@@ -213,3 +213,67 @@ func TestThePublicFormDropsTheAuditHalfAndIsNeverNil(t *testing.T) {
 		}
 	}
 }
+
+// Raise keeps one entry where a writer revokes the same party again and
+// again (invariant 37), and replaces only an entry the new one covers whole.
+func TestRaiseReplacesOnlyAnEntryItCoversWhole(t *testing.T) {
+	const sub, actor = "agent://acme.example/agents/edge", "vouchryx:peer:https://forge.example"
+	now := time.Now()
+	l := New()
+	at := func(d time.Duration) Entry {
+		return Entry{Subject: sub, IssuedBefore: now.Add(d).Unix(), Expires: now.Add(d + time.Hour).Unix(), Actor: actor, Reason: "r"}
+	}
+	for i := 0; i < 50; i++ {
+		if err := l.Raise(at(time.Duration(i) * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := l.Active(now)
+	if len(got) != 1 || got[0].IssuedBefore != now.Add(49*time.Second).Unix() {
+		t.Fatalf("fifty raises of one party left %d entries: %+v", len(got), got)
+	}
+	// Another actor's revocation of the same party is its own entry, kept.
+	op := at(time.Minute)
+	op.Actor = "user://acme.example/op"
+	if err := l.Raise(op); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier moment does not replace a later one.
+	if err := l.Raise(at(0)); err != nil {
+		t.Fatal(err)
+	}
+	// Nor does a raise replace a ban or a token's entry.
+	ban := at(2 * time.Minute)
+	ban.Ban = true
+	if err := l.Add(ban); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Raise(at(3 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	tok := Entry{JTI: "j", Expires: now.Add(time.Hour).Unix(), Actor: actor, Reason: "r"}
+	if err := l.Add(tok); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Raise(Entry{JTI: "k", Expires: now.Add(2 * time.Hour).Unix(), Actor: actor, Reason: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	var mine, ops, bans, toks, earlier int
+	for _, e := range l.Active(now) {
+		switch {
+		case e.Ban:
+			bans++
+		case e.JTI != "":
+			toks++
+		case e.Actor == op.Actor:
+			ops++
+		case e.IssuedBefore == now.Unix():
+			earlier++
+		default:
+			mine++
+		}
+	}
+	if ops != 1 || bans != 1 || toks != 2 || earlier != 1 || mine != 1 {
+		t.Fatalf("raise replaced what it does not cover: mine %d, operator %d, ban %d, tokens %d, earlier %d", mine, ops, bans, toks, earlier)
+	}
+}

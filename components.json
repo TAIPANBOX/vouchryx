@@ -44,6 +44,8 @@
           "VOUCHRYX_AGENTS": { "required": false },
           "VOUCHRYX_AGENTS_FILE": { "required": false },
           "VOUCHRYX_WORKLOAD_ISSUERS": { "required": false },
+          "VOUCHRYX_PEER_REVOCATIONS": { "required": false },
+          "VOUCHRYX_PEER_REVOCATIONS_RELOAD_SECONDS": { "required": false },
           "VOUCHRYX_JWKS_RELOAD_SECONDS": { "required": false },
           "VOUCHRYX_SIGNING_KEYS_PUBLISHED": { "required": false },
           "VOUCHRYX_SIGNER": { "required": false },
@@ -103,6 +105,22 @@
         "workload_issuers_default": {
           "value": "unset: no cluster's service-account token proves anything here, and an agent bound to a workload issuer refuses the start",
           "why": "optional because only a launcher running agents in a cluster has a workload issuer to name; required in effect once VOUCHRYX_AGENTS binds an agent to one, which internal/config refuses otherwise, a conditional rule this manifest's required/optional split cannot express"
+        },
+        "peer_revocations_conditional": {
+          "value": "required in effect once VOUCHRYX_WORKLOAD_ISSUERS marks a |peer: every peer issuer needs a line, the path of the file holding that peer's signed revocation list or the word unread; a |peer without one refuses the start (CLAUDE.md invariant 36)",
+          "why": "optional at the schema level because a bring-up with no peer site has nothing to name; the conditional rule is one this manifest's required/optional split cannot express, and internal/config's TestAPeerIssuerWithNoRevocationsLineRefusesToStart holds it. This is the upgrade's breaking change: a |peer line that started before now refuses until its revocations line is added, because a peer's revocation that never reaches this site is the silence invariant 36 closes."
+        },
+        "peer_revocations_reload_default": {
+          "value": "unset: every peer's list file is read again every 3 seconds and on SIGHUP; 1 to 30 whole seconds, 0 refused",
+          "why": "optional because the default is the one a launcher wants: the reader refuses a list older than a minute, so a slow reread only adds to the time a peer's revocation takes to arrive. A separate variable from VOUCHRYX_JWKS_RELOAD_SECONDS because that one may be 0 (never), and a list that is never reread goes stale and refuses every peer exchange a minute after the start."
+        },
+        "peer_sync_subcommand": {
+          "value": "vouchryx peer-sync --from <peer>/v1/revocations.jws --to <file>: the keyless carrier, run beside this site's vouchryx, fetches the peer's signed list and writes it by rename; it verifies nothing and holds no key",
+          "why": "this service fetches nothing over the network (CLAUDE.md invariant 29's reasoning), so a peer's list arrives through a file; the carrier is a subcommand of the same binary rather than a second component, so a launcher runs the image it already has with other arguments, and internal/manifest's TestTwoRealSitesShareOneRevocation runs it as its own process"
+        },
+        "signed_revocations_route": {
+          "value": "GET /v1/revocations.jws: the public revocation list as a compact JWS, header typ vouchryx-revocations+jwt, signed by this service's signing key, unauthenticated like /v1/revocations",
+          "why": "a peer site verifies it with the key set it already trusts this site by, so the list a carrier delivers cannot be forged by the carrier or by anything between the sites (CLAUDE.md invariant 37)"
         },
         "jwks_reload_default": {
           "value": "unset: the key set file of every trusted and workload issuer is read again every 30 seconds; 0 reads it at start only",

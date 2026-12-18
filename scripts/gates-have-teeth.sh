@@ -143,6 +143,22 @@ fault "replay mutants: a comment beside the mutated text" \
   pass ./scripts/replay-bound-mutants.sh
 unset REPLAY_MUTANTS
 
+# Peer revocations: the same three cases for scripts/peer-revocation-mutants.sh,
+# P12 alone, so each case runs one package's tests.
+export PEER_MUTANTS=P12
+fault "peer mutants: the named test stops checking what its mutant breaks" \
+  internal/peerlist/peerlist_test.go 'if r := s.read(); !r.Changed || len(r.New) != 0 {' 'if r := s.read(); !r.Changed {' \
+  fail ./scripts/peer-revocation-mutants.sh
+
+fault "peer mutants: the mutated text moved, so the mutant measures nothing" \
+  internal/peerlist/peerlist.go 'if held, ok := l.seen[sub]; ok && held >= e.IssuedBefore {' 'if was, ok := l.seen[sub]; ok && was >= e.IssuedBefore {' \
+  fail ./scripts/peer-revocation-mutants.sh
+
+fault "peer mutants: a comment beside the mutated text" \
+  internal/peerlist/peerlist.go '// New returns the list for one peer issuer' '// New (one per peer) returns the list for one peer issuer' \
+  pass ./scripts/peer-revocation-mutants.sh
+unset PEER_MUTANTS
+
 fault "refusals: one routed around the funnel, so nobody outside sees it" \
   internal/api/api.go 'refuse(w, http.StatusBadRequest, "invalid_request", "revocation_names_nobody", nil)' 'writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})' \
   fail ./scripts/every-refusal-reaches-the-operator.sh
@@ -272,6 +288,50 @@ fault_all_multi "one signer: no signing call goes through the seam" \
 fault "one signer: the library's name in a comment is not a call" \
   internal/api/api.go 'signed, ok := s.signOrRefuse(w, "JWT", claims)' 'signed, ok := s.signOrRefuse(w, "JWT", claims) // delegation.SignES256(key, kid, claims)' \
   pass ./scripts/one-signer-for-every-token.sh
+
+# The signed revocation list is signed apart from every token (invariant 37):
+# with its own header, by its own route only.
+fault "one signer: the signed list is signed with a token's header" \
+  internal/api/peerrevocations.go 'signer.JWS(s.Signer, delegation.RevocationListTyp, map[string]any{' 'signer.JWS(s.Signer, "at+jwt", map[string]any{' \
+  fail ./scripts/one-signer-for-every-token.sh
+
+fault "one signer: a grant signs its token through the list's signer" \
+  internal/api/agents.go 'signed, ok := s.signOrRefuse(w, "at+jwt", claims)' '_, _ = s.signList(now); signed, ok := s.signOrRefuse(w, "at+jwt", claims)' \
+  fail ./scripts/one-signer-for-every-token.sh
+
+fault "one signer: signer.JWS is called outside its two callers" \
+  internal/api/agents.go 'signed, ok := s.signOrRefuse(w, "at+jwt", claims)' '_, _ = signer.JWS(nil, "", nil); signed, ok := s.signOrRefuse(w, "at+jwt", claims)' \
+  fail ./scripts/one-signer-for-every-token.sh
+
+fault "one signer: no signed list is left to judge" \
+  internal/api/peerrevocations.go 'jws, err := signer.JWS(s.Signer, delegation.RevocationListTyp, map[string]any{' 'jws, err := noSigner(s.Signer, delegation.RevocationListTyp, map[string]any{' \
+  fail ./scripts/one-signer-for-every-token.sh
+
+# A peer's agent token is exchanged only after the peer's own list was asked,
+# and every read of that list mirrors what it found (invariant 36).
+fault "peer lists: the agent grant spends a peer jti without asking the list" \
+  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" {' 'if reason, detail := "", map[string]any(nil); reason != "" {' \
+  fail ./scripts/peer-exchange-asks-the-peer-list.sh
+
+fault "peer lists: the list is asked only in a comment" \
+  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" {' 'if reason, detail := "", map[string]any(nil); reason != "" { // s.peerListRefusal(x)' \
+  fail ./scripts/peer-exchange-asks-the-peer-list.sh
+
+fault "peer lists: a read of a peer's list stops mirroring" \
+  internal/api/peerrevocations.go 'pass := s.mirrorPeerRevocations(iss, r.New, now)' 'pass := PeerListPass{Read: r}' \
+  fail ./scripts/peer-exchange-asks-the-peer-list.sh
+
+fault "peer lists: no peer jti is spent any more" \
+  internal/api/agents.go 's.PeerReplay.CheckAndRemember(' 's.PeerReplay.Remembered(' \
+  fail ./scripts/peer-exchange-asks-the-peer-list.sh
+
+fault "peer lists: nothing reads a peer's list any more" \
+  internal/api/peerrevocations.go 'r := s.PeerLists[iss].ReadSignedFile(keys, now)' 'r := s.PeerLists[iss].Unread(keys, now)' \
+  fail ./scripts/peer-exchange-asks-the-peer-list.sh
+
+fault "peer lists: an unrelated comment beside the list check" \
+  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" {' 'if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" { // asked' \
+  pass ./scripts/peer-exchange-asks-the-peer-list.sh
 
 fault "base images: a FROM loses its digest and falls back to a moving tag" \
   Dockerfile 'golang@sha256:08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c' 'golang:1.27' \

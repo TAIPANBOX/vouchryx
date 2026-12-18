@@ -21,6 +21,13 @@ func peerEnv(t *testing.T, line string) map[string]string {
 	t.Helper()
 	env := baseXAAEnv(t)
 	env["VOUCHRYX_WORKLOAD_ISSUERS"] = line
+	// Every peer names its signed revocation list (invariant 36); these
+	// tests are about the peer line, so the list is the explicit `unread`.
+	if strings.HasSuffix(line, "|peer") {
+		env[PeerRevocationsVar] = strings.SplitN(line, "|", 2)[0] + "|" + UnreadMarker
+	} else {
+		env[PeerRevocationsVar] = "" // withEnv's values outlive one call inside a test
+	}
 	return env
 }
 

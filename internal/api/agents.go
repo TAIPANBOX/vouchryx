@@ -49,6 +49,8 @@ const agentTokenMaxTTL = 5 * time.Minute
 //     PEER's assertion (invariant 34) the proof's key must be the key the
 //     assertion is bound to, so a presenter without the key can neither use a
 //     lifted assertion nor burn it for its holder;
+//     the peer's signed revocation list is then asked about the assertion,
+//     and a list nobody can vouch for refuses (invariant 36);
 //  4. a banned agent gets nothing (invariant 25), asked about every name the
 //     credential gives it (this site's id and, for a peer, the peer's own);
 //  5. the audience is one value from the allow-list (invariant 22's list and
@@ -96,6 +98,13 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		if thumb != cred.peer.JKT {
 			deny("invalid_grant", "peer_assertion_key_mismatch", map[string]any{
 				"presented": thumb, "bound": cred.peer.JKT, "assertion_iss": cred.peer.Issuer})
+			return
+		}
+		// What the peer revoked, from its signed list (invariant 36): after the
+		// key matched, so only the holder learns, and before the jti is spent,
+		// so a refusal here leaves the holder its token.
+		if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" {
+			deny("invalid_grant", reason, detail)
 			return
 		}
 	}
