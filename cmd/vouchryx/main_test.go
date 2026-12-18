@@ -802,3 +802,39 @@ func TestARecordThatCouldNotBeWrittenIsSaid(t *testing.T) {
 		t.Fatalf("a failed write of the enrolled record was not said:\n%s", logs)
 	}
 }
+
+// dueStore is a store that is always due and counts its compactions.
+type dueStore struct {
+	compactions int
+	err         error
+}
+
+func (d *dueStore) Append(revoke.Entry) error { return nil }
+func (d *dueStore) Due(int) bool              { return true }
+func (d *dueStore) Compact(es []revoke.Entry) (revoke.Compacted, error) {
+	d.compactions++
+	return revoke.Compacted{Entries: len(es), Recovered: d.err == nil}, d.err
+}
+
+// Every watcher pass asks the store whether a compaction is due and runs it
+// (invariant 17): the file no longer grows until the next start, and a store
+// that refused a write takes writes again at the next pass, not the next
+// restart. What happened is said, and so is a compaction that failed.
+func TestAPassCompactsADueStoreAndSaysSo(t *testing.T) {
+	logs := captureLog(t)
+	srv := serverFor(config.Config{})
+	st := &dueStore{}
+	srv.Store = st
+	logReloads(srv)
+	if st.compactions != 1 {
+		t.Fatalf("a pass ran %d compaction(s) of a store that was due, want 1", st.compactions)
+	}
+	if !strings.Contains(logs.String(), "compacted the revocation store") || !strings.Contains(logs.String(), "takes writes again") {
+		t.Fatalf("the pass did not say it compacted the store and that it recovered:\n%s", logs)
+	}
+	st.err = errors.New("no space left on device")
+	logReloads(srv)
+	if !strings.Contains(logs.String(), "could not be compacted") || !strings.Contains(logs.String(), "no space left") {
+		t.Fatalf("a failed compaction was not said:\n%s", logs)
+	}
+}

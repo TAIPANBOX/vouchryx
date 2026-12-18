@@ -312,3 +312,7 @@ func (l *List) Bans() []Entry {
 	sort.Slice(out, func(i, j int) bool { return out[i].Subject < out[j].Subject })
 	return out
 }
+
+// Snapshot is what the store must hold for a reopen at now to restore this
+// list.
+func (l *List) Snapshot(now time.Time) []Entry { return nil }

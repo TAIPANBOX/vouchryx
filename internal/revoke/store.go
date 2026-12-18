@@ -27,7 +27,42 @@ type Store struct {
 	// refused, so a partial line can only ever be the LAST line, which is the
 	// one shape OpenStore knows how to discard.
 	broken error
+	// appended and size are the lines written since the last rewrite and the
+	// file's length, which decide when a compaction is due.
+	appended int
+	size     int64
+	// fault, when set (tests only), is asked before each step of a compaction
+	// and fails that step with what it returns.
+	fault func(step string) error
 }
+
+// Compacted is what one compaction did, for the log line.
+type Compacted struct {
+	// Entries is how many lines the store holds now.
+	Entries int
+	// Recovered is true when the store had refused a write before this
+	// compaction and takes writes again after it.
+	Recovered bool
+}
+
+// CompactAfterLines and CompactAfterBytes are when a compaction is due: once
+// the lines appended since the last rewrite reach the larger of
+// CompactAfterLines and twice the live entries, or the file reaches
+// CompactAfterBytes.
+const (
+	CompactAfterLines = 1000
+	CompactAfterBytes = 4 << 20
+)
+
+// Due reports whether the store should be compacted now, with live entries
+// in memory.
+func (s *Store) Due(live int) bool { return false }
+
+// Compact replaces the file with exactly entries.
+func (s *Store) Compact(entries []Entry) (Compacted, error) { return Compacted{}, nil }
+
+// ErrStoreInUse is why OpenStore refuses a store another process holds.
+var ErrStoreInUse = errors.New("the revocation store is held by another process")
 
 // Loaded is what OpenStore found, for the startup log line.
 type Loaded struct {
