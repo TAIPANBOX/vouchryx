@@ -54,17 +54,119 @@ func TestAnExpiredEntryIsPrunedAndItsJTICanBeSeenAgain(t *testing.T) {
 	}
 }
 
+// The global ceiling still fails closed for everybody: five issuers at their
+// own bound fill the cache, and a sixth, who holds nothing, is refused.
 func TestTheReplayCacheRefusesRatherThanGrowWithoutBound(t *testing.T) {
 	c := NewReplayCache()
 	now := time.Now()
 	exp := now.Add(time.Hour)
-	for i := 0; i < MaxReplayEntries; i++ {
-		if err := c.CheckAndRemember("https://idp.example", jtiFor(i), exp, now); err != nil {
+	issuers := MaxReplayEntries / MaxReplayEntriesPerIssuer
+	for n := 0; n < issuers; n++ {
+		iss := "https://idp-" + jtiFor(n) + ".example"
+		for i := 0; i < MaxReplayEntriesPerIssuer; i++ {
+			if err := c.CheckAndRemember(iss, jtiFor(i), exp, now); err != nil {
+				t.Fatalf("issuer %d entry %d: %v", n, i, err)
+			}
+		}
+	}
+	if err := c.CheckAndRemember("https://latecomer.example", "one-too-many", exp, now); !errors.Is(err, ErrReplayCacheFull) {
+		t.Fatalf("the cache at its ceiling got %v, want ErrReplayCacheFull", err)
+	}
+}
+
+func TestTheDefaultBoundsLeaveRoomForSeveralIssuers(t *testing.T) {
+	if MaxReplayEntriesPerIssuer < 1 || MaxReplayEntries < 2*MaxReplayEntriesPerIssuer {
+		t.Fatalf("per issuer %d, total %d: one issuer could fill the whole cache", MaxReplayEntriesPerIssuer, MaxReplayEntries)
+	}
+}
+
+// One issuer at its own bound is refused alone: the cache is shared, the
+// bound is not.
+func TestOneIssuerAtItsBoundIsRefusedAndOthersAreNot(t *testing.T) {
+	c := NewReplayCacheBounded(3, 100)
+	now := time.Now()
+	exp := now.Add(5 * time.Minute)
+	for i := 0; i < 3; i++ {
+		if err := c.CheckAndRemember("https://noisy.example", jtiFor(i), exp, now); err != nil {
 			t.Fatalf("entry %d: %v", i, err)
 		}
 	}
-	if err := c.CheckAndRemember("https://idp.example", "one-too-many", exp, now); !errors.Is(err, ErrReplayCacheFull) {
-		t.Fatalf("the cache at its ceiling got %v, want ErrReplayCacheFull", err)
+	err := c.CheckAndRemember("https://noisy.example", "one-too-many", exp, now)
+	if !errors.Is(err, ErrReplayIssuerFull) || errors.Is(err, ErrReplayCacheFull) {
+		t.Fatalf("the noisy issuer's fourth got %v, want ErrReplayIssuerFull and not the global one", err)
+	}
+	if err := c.CheckAndRemember("https://quiet.example", "j1", exp, now); err != nil {
+		t.Fatalf("a quiet issuer was refused because another is full: %v", err)
+	}
+}
+
+// A jti already spent is a replay even when its issuer is at the bound: the
+// answer an operator reads must not blur the two.
+func TestAReplayAtTheIssuersBoundIsStillAReplay(t *testing.T) {
+	c := NewReplayCacheBounded(2, 100)
+	now := time.Now()
+	exp := now.Add(time.Minute)
+	_ = c.CheckAndRemember("https://i.example", "a", exp, now)
+	_ = c.CheckAndRemember("https://i.example", "b", exp, now)
+	if err := c.CheckAndRemember("https://i.example", "a", exp, now); !errors.Is(err, ErrReplayed) {
+		t.Fatalf("a spent jti at the bound got %v, want ErrReplayed", err)
+	}
+}
+
+// Expiry gives an issuer its room back, and only for what expired: the count
+// follows the entries, so a count that is never decremented (or never kept)
+// is caught here.
+func TestAnIssuersRoomComesBackAsItsEntriesExpire(t *testing.T) {
+	c := NewReplayCacheBounded(3, 100)
+	now := time.Now()
+	soon, late := now.Add(time.Minute), now.Add(time.Hour)
+	_ = c.CheckAndRemember("https://i.example", "a", soon, now)
+	_ = c.CheckAndRemember("https://i.example", "b", soon, now)
+	_ = c.CheckAndRemember("https://i.example", "c", late, now)
+	if err := c.CheckAndRemember("https://i.example", "d", late, now); !errors.Is(err, ErrReplayIssuerFull) {
+		t.Fatalf("control: at the bound got %v", err)
+	}
+	after := now.Add(2 * time.Minute) // a and b are gone, c stays
+	for _, j := range []string{"d", "e"} {
+		if err := c.CheckAndRemember("https://i.example", j, late, after); err != nil {
+			t.Fatalf("room freed by expiry, %s refused: %v", j, err)
+		}
+	}
+	if err := c.CheckAndRemember("https://i.example", "f", late, after); !errors.Is(err, ErrReplayIssuerFull) {
+		t.Fatalf("c, d and e fill the bound again, f got %v", err)
+	}
+}
+
+// The global ceiling is separate and shared: when it is reached everybody is
+// refused, an issuer under its own bound included, with its own error.
+func TestTheTotalCeilingRefusesAnIssuerUnderItsOwnBound(t *testing.T) {
+	c := NewReplayCacheBounded(3, 5)
+	now := time.Now()
+	exp := now.Add(time.Minute)
+	for i := 0; i < 3; i++ {
+		_ = c.CheckAndRemember("https://a.example", jtiFor(i), exp, now)
+	}
+	for i := 0; i < 2; i++ {
+		if err := c.CheckAndRemember("https://b.example", jtiFor(i), exp, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := c.CheckAndRemember("https://c.example", "j", exp, now)
+	if !errors.Is(err, ErrReplayCacheFull) || errors.Is(err, ErrReplayIssuerFull) {
+		t.Fatalf("a newcomer at the total ceiling got %v, want ErrReplayCacheFull", err)
+	}
+}
+
+// An issuer whose entries all expired holds nothing: its share must not be
+// remembered as a count of zero forever, which would grow with every issuer
+// ever seen.
+func TestAnIssuerWithNothingLeftIsForgotten(t *testing.T) {
+	c := NewReplayCacheBounded(3, 100)
+	now := time.Now()
+	_ = c.CheckAndRemember("https://gone.example", "a", now.Add(time.Second), now)
+	_ = c.CheckAndRemember("https://other.example", "a", now.Add(time.Hour), now.Add(time.Minute))
+	if n := c.issuersHeld(); n != 1 {
+		t.Fatalf("%d issuers tracked after one had expired out, want 1", n)
 	}
 }
 

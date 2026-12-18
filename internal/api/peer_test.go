@@ -382,3 +382,63 @@ func TestAPeerTokenIsJudgedAndRememberedAtOneInstant(t *testing.T) {
 		t.Fatalf("the same token was issued twice across the clock's edge: %v", body)
 	}
 }
+
+// One peer at its own bound is refused alone (invariant 34): the cache is
+// shared, the bound is not. The refusal says so in the log under a reason of
+// its own, apart from the one for the whole cache being full.
+func TestAPeerAtItsOwnBoundIsRefusedAndSaysSo(t *testing.T) {
+	p := newPeerStand(t, false)
+	p.srv.PeerReplay = xaa.NewReplayCacheBounded(2, 100)
+	for i, jti := range []string{"bound-1", "bound-2"} {
+		if w, _ := p.present(t, p.peerToken(t, jti, nil, nil), p.holder, "bd-"+jti); w.Code != http.StatusOK {
+			t.Fatalf("control: token %d of 2 answered %d: %s", i+1, w.Code, w.Body)
+		}
+	}
+	w, body := p.present(t, p.peerToken(t, "bound-3", nil, nil), p.holder, "bd-3")
+	if w.Code != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+		t.Fatalf("a peer past its own bound: %d %v", w.Code, body)
+	}
+	log := p.logs.String()
+	if !strings.Contains(log, "peer_replay_issuer_full") || strings.Contains(log, "peer_replay_cache_full") {
+		t.Fatalf("the operator's log does not name the per-peer bound alone: %s", log)
+	}
+	if strings.Contains(w.Body.String(), "peer_replay") {
+		t.Fatalf("the refusal told the caller which check failed: %s", w.Body)
+	}
+}
+
+// Another peer at ITS bound does not refuse this one.
+func TestANoisyPeerDoesNotRefuseAnotherPeer(t *testing.T) {
+	p := newPeerStand(t, false)
+	p.srv.PeerReplay = xaa.NewReplayCacheBounded(2, 100)
+	for _, jti := range []string{"lab-1", "lab-2"} {
+		if err := p.srv.PeerReplay.CheckAndRemember("https://vouchryx.lab.example", jti, p.now.Add(5*time.Minute), p.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.srv.PeerReplay.CheckAndRemember("https://vouchryx.lab.example", "lab-3", p.now.Add(5*time.Minute), p.now); err == nil {
+		t.Fatal("control: the lab peer is not at its bound")
+	}
+	if w, _ := p.present(t, p.peerToken(t, "forge-quiet-1", nil, nil), p.holder, "nq-1"); w.Code != http.StatusOK {
+		t.Fatalf("a quiet peer was refused for another peer's flood: %d %s\nlog: %s", w.Code, w.Body, p.logs)
+	}
+}
+
+// The whole cache full still fails closed, and says that instead.
+func TestAFullPeerCacheStillRefusesEveryPeerUnderItsOwnReason(t *testing.T) {
+	p := newPeerStand(t, false)
+	p.srv.PeerReplay = xaa.NewReplayCacheBounded(5, 2)
+	for _, jti := range []string{"lab-1", "lab-2"} {
+		if err := p.srv.PeerReplay.CheckAndRemember("https://vouchryx.lab.example", jti, p.now.Add(5*time.Minute), p.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, body := p.present(t, p.peerToken(t, "forge-full-1", nil, nil), p.holder, "fc-1")
+	if w.Code != http.StatusBadRequest || body["access_token"] != nil {
+		t.Fatalf("a peer when the whole cache is full: %d %v", w.Code, body)
+	}
+	log := p.logs.String()
+	if !strings.Contains(log, "peer_replay_cache_full") || strings.Contains(log, "peer_replay_issuer_full") {
+		t.Fatalf("the operator's log does not name the whole-cache bound alone: %s", log)
+	}
+}

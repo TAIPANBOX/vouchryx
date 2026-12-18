@@ -472,3 +472,22 @@ func TestTheExchangePathIsUnchanged(t *testing.T) {
 		t.Fatalf("sub moved: %v", claims["sub"])
 	}
 }
+
+// Cross App Access has the same bound per identity provider (invariant 18):
+// one IdP at its share is refused alone, under a reason of its own.
+func TestAnIdpAtItsOwnBoundIsRefusedAndSaysSo(t *testing.T) {
+	s := newXAAStand(t)
+	s.srv.Replay = xaa.NewReplayCacheBounded(2, 100)
+	for i := 0; i < 2; i++ {
+		if w, _ := s.redeemXAA(t, xaaClientID, xaaClientSecret, s.mintIDJAG(t, map[string]any{"jti": fmt.Sprintf("bound-%d", i)}), nil); w.Code != http.StatusOK {
+			t.Fatalf("control: redemption %d of 2 answered %d: %s", i+1, w.Code, w.Body)
+		}
+	}
+	logs := captureLog(t)
+	if w, _ := s.redeemXAA(t, xaaClientID, xaaClientSecret, s.mintIDJAG(t, map[string]any{"jti": "bound-3"}), nil); w.Code == http.StatusOK {
+		t.Fatal("an IdP past its own bound was redeemed")
+	}
+	if !strings.Contains(logs.String(), "assertion_replay_issuer_full") {
+		t.Fatalf("the operator's log does not name the per-IdP bound: %s", logs)
+	}
+}
