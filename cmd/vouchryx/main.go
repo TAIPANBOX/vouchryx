@@ -72,15 +72,9 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		return 2
 	}
 
-	sg, err := buildSigner(cfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "vouchryx: refusing to start: %v\n", err)
-		return 2
-	}
 	revs := revoke.New()
 	srv := &api.Server{
 		Cfg:    cfg,
-		Signer: sg,
 		Revs:   revs,
 		Proofs: delegation.NewVerifier(),
 		// Wired unconditionally, whether or not VOUCHRYX_CLIENTS is set: the
@@ -130,6 +124,8 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		}
 		log.Printf("vouchryx: restored %d active revocation(s) and %d standing ban(s) from %s, dropped %d expired",
 			len(got.Active), len(revs.Bans()), cfg.RevocationsPath, got.Expired)
+		log.Printf("vouchryx: this process holds the lock %s.lock: one process owns a revocation store, "+
+			"and a second one started on it refuses to start", cfg.RevocationsPath)
 		defer func() { _ = st.Close() }()
 		// Assigned only here, where st is known non-nil: a nil *revoke.Store in
 		// the interface field would make `s.Store != nil` true and the first
@@ -150,6 +146,17 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 			"and a revoked token that has not expired works again, and an agent removed while this is down " +
 			"keeps the tokens it holds")
 	}
+
+	// The signer is built only once the store is this process's own
+	// (invariant 38): in keyryx mode building it asks Keyryx for a working key,
+	// and a second process on a held store refuses before it asks anybody for
+	// anything, so a refused start never costs the running one a certification.
+	sg, err := buildSigner(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "vouchryx: refusing to start: %v\n", err)
+		return 2
+	}
+	srv.Signer = sg
 
 	if cfg.XAAClients != nil {
 		log.Printf("vouchryx: Cross App Access is open: %d resource(s) configured, DPoP required: %v",
@@ -236,8 +243,8 @@ func watchFiles(srv *api.Server, hup <-chan os.Signal) func() {
 	stopTick := func() {}
 	if cfg.KeyReload == 0 {
 		log.Printf("vouchryx: VOUCHRYX_JWKS_RELOAD_SECONDS is 0, so %d watched file(s) are read at start and again only on SIGHUP; "+
-			"a provider that rotates its signing key is refused until then, and a removal the revocation list "+
-			"could not take is tried again only then", files)
+			"a provider that rotates its signing key is refused until then, a removal the revocation list "+
+			"could not take is tried again only then, and the revocation store is compacted only then", files)
 		if cfg.PublishedPath() != "" {
 			log.Printf("vouchryx: and a change to %s is not published until then", config.PublishedVar)
 		}
@@ -247,9 +254,14 @@ func watchFiles(srv *api.Server, hup <-chan os.Signal) func() {
 		t := time.NewTicker(cfg.KeyReload)
 		tick, stopTick = t.C, t.Stop
 	}
-	done := make(chan struct{})
-	go loopReloads(srv, tick, hup, done)
-	return func() { stopTick(); close(done) }
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		loopReloads(srv, tick, hup, done)
+	}()
+	// Stopping waits for the pass in flight, so no pass runs while the store
+	// it compacts is being closed.
+	return func() { stopTick(); close(done); <-stopped }
 }
 
 // loopReloads runs a pass on every tick and every hang-up until done closes. A
@@ -292,6 +304,34 @@ func logReloads(srv *api.Server) {
 			log.Printf("vouchryx: %s: the agents file %s is usable again", config.AgentsFileVar, r.Path)
 		}
 		logRemovals(r)
+	}
+	if c, ok := srv.CompactStore(false); ok {
+		logCompaction(c)
+	}
+	if err := srv.StoreLockErr(); err != nil {
+		log.Printf("vouchryx: WARNING: one process per revocation store is no longer enforced: %v", err)
+	}
+}
+
+// logCompaction says what a compaction of the revocation store did
+// (invariant 17): how many entries the file holds now, that a store which had
+// refused a write takes writes again, and how many removals only memory held it
+// made durable; or that it failed, and that the old file stands.
+func logCompaction(c api.StoreCompaction) {
+	if c.Err != nil {
+		log.Printf("vouchryx: the revocation store could not be compacted, and the next pass tries again: %v", c.Err)
+		return
+	}
+	log.Printf("vouchryx: compacted the revocation store to %d entr(y/ies)", c.Entries)
+	if c.Recovered {
+		log.Printf("vouchryx: the revocation store had refused a write and takes writes again: " +
+			"every revocation in force here is on disk now")
+	}
+	if c.Undurable > 0 {
+		log.Printf("vouchryx: %d removal(s) of an agent the store had refused are durable now", c.Undurable)
+	}
+	if c.RecordErr != nil {
+		log.Printf("vouchryx: the enrolled record could not be written after the compaction, and is written again on the next pass: %v", c.RecordErr)
 	}
 }
 

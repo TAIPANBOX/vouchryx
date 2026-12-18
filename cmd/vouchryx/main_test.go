@@ -802,3 +802,94 @@ func TestARecordThatCouldNotBeWrittenIsSaid(t *testing.T) {
 		t.Fatalf("a failed write of the enrolled record was not said:\n%s", logs)
 	}
 }
+
+// dueStore is a store that is always due and counts its compactions.
+type dueStore struct {
+	compactions int
+	err         error
+}
+
+func (d *dueStore) Append(revoke.Entry) error { return nil }
+func (d *dueStore) Due(int) bool              { return true }
+func (d *dueStore) Compact(es []revoke.Entry) (revoke.Compacted, error) {
+	d.compactions++
+	return revoke.Compacted{Entries: len(es), Recovered: d.err == nil}, d.err
+}
+
+// Every watcher pass asks the store whether a compaction is due and runs it
+// (invariant 17): the file no longer grows until the next start, and a store
+// that refused a write takes writes again at the next pass, not the next
+// restart. What happened is said, and so is a compaction that failed.
+func TestAPassCompactsADueStoreAndSaysSo(t *testing.T) {
+	logs := captureLog(t)
+	srv := serverFor(config.Config{})
+	st := &dueStore{}
+	srv.Store = st
+	logReloads(srv)
+	if st.compactions != 1 {
+		t.Fatalf("a pass ran %d compaction(s) of a store that was due, want 1", st.compactions)
+	}
+	if !strings.Contains(logs.String(), "compacted the revocation store") || !strings.Contains(logs.String(), "takes writes again") {
+		t.Fatalf("the pass did not say it compacted the store and that it recovered:\n%s", logs)
+	}
+	st.err = errors.New("no space left on device")
+	logReloads(srv)
+	if !strings.Contains(logs.String(), "could not be compacted") || !strings.Contains(logs.String(), "no space left") {
+		t.Fatalf("a failed compaction was not said:\n%s", logs)
+	}
+}
+
+// lockStore is a store whose lock file is no longer the one it holds.
+type lockStore struct{ dueStore }
+
+func (l *lockStore) Due(int) bool { return false }
+func (l *lockStore) LockIntact() error {
+	return errors.New("the lock /var/lib/vouchryx/revocations.ndjson.lock this process holds is gone")
+}
+
+// A lock file removed while the service runs excludes nobody (invariant 38):
+// the watcher's pass asks the store and says so loudly, every pass, so an
+// operator reading the log learns that a second process could now start.
+func TestAPassSaysWhenTheStoresLockIsNoLongerInPlace(t *testing.T) {
+	logs := captureLog(t)
+	srv := serverFor(config.Config{})
+	srv.Store = &lockStore{}
+	logReloads(srv)
+	if !strings.Contains(logs.String(), "WARNING: one process per revocation store is no longer enforced") ||
+		!strings.Contains(logs.String(), "revocations.ndjson.lock") {
+		t.Fatalf("a pass over a store whose lock is gone did not say so:\n%s", logs)
+	}
+	logs = captureLog(t)
+	srv.Store = &dueStore{}
+	logReloads(srv)
+	if strings.Contains(logs.String(), "no longer enforced") {
+		t.Fatalf("a pass over a store that cannot tell warned anyway:\n%s", logs)
+	}
+}
+
+// A second start on a store another process holds refuses before it does
+// anything outside itself (invariant 38): in keyryx mode it does not start
+// asking Keyryx for a working key, because a second process restarting in a
+// loop would otherwise spend the bounded live keys of the consumer the first
+// one signs with.
+func TestASecondStartOnAHeldStoreRefusesBeforeItAsksKeyryx(t *testing.T) {
+	fake, _ := keyryxEnv(t)
+	logs := captureLog(t)
+	path := filepath.Join(t.TempDir(), "revocations.ndjson")
+	held, _, err := revoke.OpenStore(path, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	t.Setenv("VOUCHRYX_REVOCATIONS_PATH", path)
+	srv, code, stderr := started(t, errors.New("stop"))
+	if srv != nil || code != 2 {
+		t.Fatalf("a start on a held store was not refused: exit %d", code)
+	}
+	if !strings.Contains(stderr, path) {
+		t.Fatalf("the refusal does not name the store:\n%s", stderr)
+	}
+	if strings.Contains(logs.String(), "signing with a working key Keyryx certifies") || fake.Delegations() != 0 {
+		t.Fatalf("the refused start set up its Keyryx signer first (%d delegation(s)):\n%s", fake.Delegations(), logs)
+	}
+}

@@ -59,8 +59,10 @@ type removals struct {
 	// undurable maps a removed agent the list took and the store did not to
 	// the moment it was removed. It is in force in this process and forgotten
 	// by a restart, so the enrolled record keeps it pending and the next start
-	// revokes it again. It is not retried here: a store that refused one write
-	// refuses every later one (invariant 17).
+	// revokes it again. It is not appended again here: a store that refused
+	// one write refuses every later one until a compaction succeeds, and that
+	// compaction writes it from memory and empties this map (CompactStore,
+	// invariant 17).
 	undurable map[string]time.Time
 	// recordStale is true when the enrolled record is behind this memory: after
 	// a failed write, or once a removal only the store missed has aged out.
@@ -244,6 +246,12 @@ func (s *Server) recordStale() bool {
 // agent was removed: the list, then the store, then the record. It returns the
 // list's refusal, the one failure that leaves the agent's tokens working.
 func (s *Server) revokeRemoved(id string, at time.Time, out *AgentsReload) error {
+	// The list, the store and the record of a store-refused removal are one
+	// step against a compaction (internal/api/store.go): a compaction between
+	// them would make durable a removal this still records as undurable, or
+	// forget one it has just recorded.
+	s.storeMu.Lock()
+	defer s.storeMu.Unlock()
 	src := s.Cfg.AgentsSource()
 	e := revoke.Entry{
 		Subject:      id,

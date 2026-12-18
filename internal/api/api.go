@@ -97,6 +97,9 @@ type Server struct {
 	// nil one, and no lazy-init-on-first-use exists to race under -race.
 	Replay     *xaa.ReplayCache
 	PeerReplay *xaa.ReplayCache
+	// storeMu orders every write to the list and the store, taken as one
+	// pair, against a compaction of the store (internal/api/store.go).
+	storeMu storeLock
 	// EnrolledPath is the enrolled record beside the revocation store
 	// (revoke.EnrolledPath), so a start revokes an agent removed while the
 	// service was down (invariant 35). Empty with no store.
@@ -769,16 +772,13 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 	if body.Subject != "" {
 		e.IssuedBefore = now.Unix()
 	}
-	if err := s.Revs.Add(e); err != nil {
+	listErr, storeErr := s.recordRevocation(e)
+	if listErr != nil {
 		// A caller who cannot revoke because the list is full must be told
 		// something different from "your revocation is malformed": this is
 		// the operator's own list under load, not a bad request.
-		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_list_full", map[string]any{"detail": err.Error()})
+		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_list_full", map[string]any{"detail": listErr.Error()})
 		return
-	}
-	var storeErr error
-	if s.Store != nil {
-		storeErr = s.Store.Append(e)
 	}
 	s.emit("delegation_revoked", body.Subject, nil, map[string]any{
 		"jti":        body.JTI,
