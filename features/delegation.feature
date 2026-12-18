@@ -11,8 +11,11 @@ Feature: A delegation that can be proved, and ended
   provider bills. Revoking a delegation is meant to stop AUTHORITY: the right
   to act on somebody's behalf ends wherever the revocation is consulted. This
   file said "at every enforcement point at once" from the day it was written,
-  and until 2026-08-26 nothing anywhere consulted the list; a consumer exists
-  in both languages now, and no request path calls one yet.
+  and until 2026-08-26 nothing anywhere consulted the list. Now this service
+  asks it before it issues (a revoked token is not exchanged into a fresh one),
+  and the enforcement points that poll /v1/revocations, tokenfuse's gateway
+  among them, refuse what it names; a door that does not poll the list is not
+  covered by it.
 
   # @test:TestAnExchangeIssuesATokenBoundToTheProofsKeyWithTheChainTheRightWayRound
   Scenario: An agent is given the right to act for a person, briefly

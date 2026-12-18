@@ -43,6 +43,12 @@ Feature: Cross App Access, the resource side
     When it is presented again
     Then the second redemption is refused
 
+  # @test:TestAnIdpAtItsOwnBoundIsRefusedAndSaysSo
+  Scenario: One identity provider cannot fill the memory of spent assertions
+    Given an identity provider whose redeemed assertions fill its own share
+    When one more of its assertions is redeemed
+    Then it is refused and the operator's log says that provider is at its bound
+
   # @test:TestAnIdJagWithTheWrongTypIsRefused
   Scenario: An assertion of the wrong type is refused
     Given a token that is not typed as an identity assertion

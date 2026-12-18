@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-609-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-634-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -756,8 +756,10 @@ line, both written every time.
 
 ## Testing
 
-459 tests. Tier T3: these are authorization decisions where a wrong answer is
+474 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
+
+The badge counts runs, subtests included: 634 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -780,6 +782,18 @@ spent jti on a token for another agent of the same peer), and both
 `ForWorkload` faults, which `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`
 missed once the jti rule refused its cases first; its cases now carry a usable
 jti.
+
+**The jti replay cache's per-issuer bound (invariants 34 and 18) is held by 22
+named mutants, each killed by the test named beside it in
+`scripts/replay-bound-mutants.sh`**, which CI runs on every pull request in
+the same way: the bound dropped, judged before the repeat, applied to the whole
+cache, a count never raised or never given back or never forgotten, the total
+ceiling dropped or answered with the issuer's error, an entry still counting in
+the second it expires, the earliest expiry not tracked, the default bounds
+swapped or equal, the prune keeping the latest expiry, the lock removed (run
+under `-race`), the quiet peer refused through the door, the Cross App Access
+jti rule dropped, off by one or letting a space through, and the log reasons
+(peer bound, peer whole cache, Cross App Access bound, unusable jti).
 
 **The removal of an agent (invariant 35) is held by 54 named mutants, each
 killed by the test named beside it in `scripts/quarantine-mutants.sh`**, which
@@ -928,11 +942,18 @@ How this version works, and where each claim was run.
   forgets it, so a peer token presented before a restart can be presented once
   more after it, inside its five minutes, and only by the holder of the key it
   is bound to.
-- **The peer jti cache holds 10,000 entries, shared by every peer.** A peer
-  agent that mints its own tokens without limit and exchanges about thirty a
-  second fills it in five minutes, and from then on every peer's exchange is
-  refused (`peer_replay_cache_full`, in the log) until entries expire. It fails
-  closed; a per-peer bound is the next step.
+- **The peer jti cache holds at most 10,000 entries per peer and 50,000 in
+  all.** A peer agent that mints its own tokens without limit and exchanges
+  about thirty a second fills its own share in five minutes, and from then on
+  only that peer's exchanges are refused (`peer_replay_issuer_full`, in the
+  log) until its entries expire; every other peer is served. The whole cache
+  at 50,000 (five peers each at their bound) refuses every peer
+  (`peer_replay_cache_full`), so the memory stays bounded however many peers
+  are configured. The share is per peer, not per agent: one agent of a peer can
+  fill its peer's share and refuse that peer's other agents. Both fail closed. The numbers are constants in
+  `internal/xaa/replay.go`, not settings, like every other bound here
+  (`revoke.MaxEntries`); a peer that legitimately exchanges more than thirty
+  tokens a second sustained needs them raised in code.
 - **A peer's key set is a file**, read again every `VOUCHRYX_JWKS_RELOAD_SECONDS`
   (invariant 29). When the peer rotates its key (a keyryx-mode peer every 36
   hours), the file has to follow or the peer's agents stop at their next
@@ -1067,10 +1088,15 @@ How this version works, and where each claim was run.
   and demo client mint,** through `internal/xaa` and `vouchryx-demo xaa`. The
   live run against Keycloak covered the token-exchange and client_credentials
   grants.
-- **The jti replay cache is in memory, bounded, and a restart forgets it**,
-  the same shape the DPoP replay window already has: for one assertion's
+- **The jti replay cache is in memory, bounded, and a restart forgets it.** It
+  has the same shape the DPoP replay window already has: for one assertion's
   lifetime after a restart, a captured ID-JAG could be redeemed once more
-  than it should be.
+  than it should be. It holds the same two bounds as the peer cache, 10,000
+  entries per identity provider and 50,000 in all (`assertion_replay_issuer_full`
+  and `assertion_replay_cache_full` in the log), where it used to be 10,000
+  shared. An assertion's jti must be 1 to 256 printable ASCII characters
+  (`assertion_bad_jti`), so the full cache is about 15 MB of keys. The share is
+  per identity provider, not per client.
 - **A service account's token from Keycloak has been presented as a workload
   token,** as an RFC 7523 assertion (`labs/oidc-keycloak`). The workload path is
   otherwise exercised against RS256 tokens the tests mint in the shape a

@@ -33,6 +33,7 @@ var (
 	ErrWrongAudience    = errors.New("xaa: the assertion's aud does not name this service")
 	ErrWrongClient      = errors.New("xaa: the assertion's client_id does not match the authenticated client")
 	ErrMissingClaims    = errors.New("xaa: the assertion is missing exp, iat or jti")
+	ErrBadJTI           = errors.New("xaa: the assertion's jti is not 1 to 256 printable ASCII characters")
 	ErrIatInFuture      = errors.New("xaa: the assertion's iat is too far in the future")
 	ErrExpired          = errors.New("xaa: the assertion has expired")
 	ErrTooLongLived     = errors.New("xaa: the assertion outlives its own one hour cap")
@@ -105,6 +106,9 @@ func VerifyIDJAG(assertion, expectedAud, clientID string, find FindIssuerFunc, r
 	sub, subOK := claims["sub"].(string)
 	if !iatOK || !expOK || jti == "" || !subOK || sub == "" {
 		return Assertion{}, ErrMissingClaims
+	}
+	if !usableJTI(jti) {
+		return Assertion{}, ErrBadJTI
 	}
 	if time.Unix(iat, 0).After(now.Add(MaxSkew)) {
 		return Assertion{}, ErrIatInFuture
@@ -213,4 +217,24 @@ func asUnix(v any) (int64, bool) {
 		return 0, false
 	}
 	return int64(f), true
+}
+
+// MaxJTILength bounds an assertion's jti, which the replay cache keeps in
+// memory until the assertion expires and the log writes: the cache is bounded
+// in entries, and this bounds each entry. A real identity provider's jti is a
+// UUID or shorter. The peer path holds a peer's jti to the same rule.
+const MaxJTILength = 256
+
+// usableJTI is 1 to MaxJTILength bytes of printable ASCII with no space, so a
+// jti cannot grow the replay cache without bound or break a log line.
+func usableJTI(jti string) bool {
+	if jti == "" || len(jti) > MaxJTILength {
+		return false
+	}
+	for i := 0; i < len(jti); i++ {
+		if jti[i] < 0x21 || jti[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

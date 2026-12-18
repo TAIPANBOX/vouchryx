@@ -122,6 +122,27 @@ fault "readme numbers: the prose test count drifts from the suite" \
   README.md "$prose_anchor" '999 tests. Tier T3:' \
   fail ./scripts/readme-numbers.sh
 
+fault "readme numbers: the runs sentence drifts from the suite" \
+  README.md 'runs, subtests included: ' 'runs, subtests included: 9' \
+  fail ./scripts/readme-numbers.sh
+
+# The jti replay cache's per-issuer bound: a named test that no longer checks
+# what its mutant breaks, and a mutant whose text moved, each fail the script;
+# a comment changes nothing. R5 alone, so each case runs one package's tests.
+export REPLAY_MUTANTS=R5
+fault "replay mutants: the named test stops checking what its mutant breaks" \
+  internal/xaa/replay_test.go 'if n := c.issuersHeld(); n != 1 {' 'if n := c.issuersHeld(); n < 0 {' \
+  fail ./scripts/replay-bound-mutants.sh
+
+fault "replay mutants: the mutated text moved, so the mutant measures nothing" \
+  internal/xaa/replay.go '				delete(c.held, iss)' '				delete(c.held, string(iss))' \
+  fail ./scripts/replay-bound-mutants.sh
+
+fault "replay mutants: a comment beside the mutated text" \
+  internal/xaa/replay.go '// issuersHeld reports how many issuers' '// issuersHeld (test only) reports how many issuers' \
+  pass ./scripts/replay-bound-mutants.sh
+unset REPLAY_MUTANTS
+
 fault "refusals: one routed around the funnel, so nobody outside sees it" \
   internal/api/api.go 'refuse(w, http.StatusBadRequest, "invalid_request", "revocation_names_nobody", nil)' 'writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})' \
   fail ./scripts/every-refusal-reaches-the-operator.sh
