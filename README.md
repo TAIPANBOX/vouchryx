@@ -759,7 +759,7 @@ line, both written every time.
 487 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 634 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 709 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
