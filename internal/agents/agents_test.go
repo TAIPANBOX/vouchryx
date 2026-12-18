@@ -264,4 +264,16 @@ func TestAWorkloadTokenNotYetValidIsRefused(t *testing.T) {
 			t.Errorf("an nbf %s was accepted", name)
 		}
 	}
+	// Values past what a time can hold once wrapped negative on the way to the
+	// 60 s comparison and passed it; a negative date is no date either.
+	for name, v := range map[string]any{
+		"just under int64": float64(9223372036854774784), "past int64": 9.3e18, "1e300": 1e300, "negative": float64(-1),
+	} {
+		for _, claim := range []string{"nbf", "iat"} {
+			tok := c.token(t, at, map[string]any{claim: v}, nil)
+			if _, err := VerifyWorkloadAssertion(tok, c.find(), at); err == nil {
+				t.Errorf("a %s of %s was accepted", claim, name)
+			}
+		}
+	}
 }
