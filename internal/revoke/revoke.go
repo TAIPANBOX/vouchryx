@@ -385,3 +385,27 @@ func (l *List) Snapshot(now time.Time) []Entry {
 	sort.Slice(standing, func(i, j int) bool { return standing[i].Subject < standing[j].Subject })
 	return append(out, standing...)
 }
+
+// Raise puts e on the list in place of an entry it covers whole: not a ban,
+// not a token's, the same subject and the same actor, issued at or before e
+// and expiring at or before it. A subject revocation covers every token issued
+// at or before its moment, so the later entry revokes everything the earlier
+// one did, and the list holds one entry where Add would hold two. With no
+// such entry it is Add. It exists for a writer that revokes the same party
+// again and again on another's behalf (a peer site's mirror, invariant 37),
+// so that writer cannot fill the list everybody else revokes on.
+func (l *List) Raise(e Entry) error {
+	if !e.Ban && e.JTI == "" && e.Subject != "" {
+		l.mu.Lock()
+		for i, x := range l.entries {
+			if !x.Ban && x.JTI == "" && x.Subject == e.Subject && x.Actor == e.Actor &&
+				x.IssuedBefore <= e.IssuedBefore && x.Expires <= e.Expires {
+				l.entries[i] = e
+				l.mu.Unlock()
+				return nil
+			}
+		}
+		l.mu.Unlock()
+	}
+	return l.Add(e)
+}

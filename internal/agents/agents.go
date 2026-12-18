@@ -420,6 +420,11 @@ type Workload struct {
 	JKT     string
 	JTI     string
 	Expires time.Time
+	// IssuedAt is the peer assertion's own `iat`, on the peer's clock: what the
+	// peer's signed revocation list is asked with (invariant 36), because its
+	// `issued_before` was written by the same clock. Zero for an ordinary
+	// workload.
+	IssuedAt int64
 }
 
 // VerifyWorkloadAssertion checks a projected service-account token, in a fixed
@@ -527,7 +532,7 @@ func peerRules(assertion string, claims map[string]any, iat, exp int64, w *Workl
 	if !usableJTI(jti) {
 		return ErrPeerNoJTI
 	}
-	w.Peer, w.JKT, w.JTI, w.Expires = true, jkt, jti, time.Unix(exp, 0)
+	w.Peer, w.JKT, w.JTI, w.Expires, w.IssuedAt = true, jkt, jti, time.Unix(exp, 0), iat
 	return nil
 }
 

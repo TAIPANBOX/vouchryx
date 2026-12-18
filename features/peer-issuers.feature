@@ -154,3 +154,158 @@ Feature: An agent at another site gets this site's token without the doors trust
     Given a peer line and an ordinary line for the same issuer, in either order
     When the configuration is read
     Then the start is refused, naming the issuer
+
+  # Peer revocations (CLAUDE.md invariants 36 and 37): every peer site's
+  # revocations reach this site through that site's signed list, unless the
+  # operator decides in the open that they do not.
+
+  # @test:TestTwoRealSitesShareOneRevocation
+  Scenario: Two real sites and a carrier share one revocation
+    Given the built binary running as the forge, the carrier fetching its signed list, and the cloud reading the file the carrier writes
+    When the forge's agent presents a forge token before any list has arrived
+    Then the cloud refuses it and the token is not spent
+    And once the list has arrived the same token is exchanged
+    When the forge revokes its agent
+    Then a forge token issued before the revocation is refused at the cloud
+    And the cloud revokes what it issued the agent, on its own list
+    And a forge token issued after the revocation is exchanged again
+
+  # @test:TestAPeerRevokedTokenIsNotExchangedHere
+  Scenario: A token the peer revoked is not exchanged here
+    Given the peer's signed list names a token
+    When the agent presents that token
+    Then nothing is issued, and only the operator's log and the agent's record say the peer revoked it
+
+  # @test:TestAPeerSubjectRevocationRefusesWhatThePeerIssuedUntilThen
+  Scenario: A peer's revocation of its agent covers what it issued until then
+    Given the peer revoked its agent in the second it issued a token
+    When the agent presents that token
+    Then nothing is issued
+
+  # @test:TestAPeerTokenIssuedAfterThePeersRevocationIsExchanged
+  Scenario: A peer that revoked in order to re-issue does not wait out a lifetime here
+    Given the peer revoked its agent and issued it a new token afterwards
+    When the agent presents the new token
+    Then this site issues its own token
+
+  # @test:TestAPeerRevocationUnderThePeersOwnNameStopsTheAgentHere
+  Scenario: The peer's own name for the agent is asked
+    Given an agent bound here under another id than the one its peer gives it
+    When the peer revokes the agent under its own name
+    Then the agent's peer token is refused here
+
+  # @test:TestWithNoPeerListAPeerExchangeIsRefused
+  Scenario: With no list from the peer its agents are refused
+    Given no signed list from the peer has ever verified here
+    When the peer's agent presents a token
+    Then nothing is issued and the operator's log says no list was ever read
+
+  # @test:TestAnUnreadPeerIsExchangedWithoutAList
+  Scenario: A peer marked unread is exchanged without a list
+    Given the operator marked the peer's list unread
+    When the peer's agent presents a token
+    Then this site issues its own token
+
+  # @test:TestAPeerIssuerWithNoRevocationsLineRefusesToStart
+  Scenario: A peer with no revocations line refuses the start
+    Given a peer line with no line saying where its signed list is, or that it is unread
+    When the service starts
+    Then it refuses to start and names both variables
+
+  # @test:TestAStalePeerListRefusesAMissAndStillHonoursAHit
+  Scenario: A list older than a minute refuses the peer's agents
+    Given the peer's list held here was signed more than a minute ago
+    When the peer's agent presents a token the list does not name
+    Then nothing is issued and the operator's log says the list is stale
+    And a token the list names is still refused as revoked
+
+  # @test:TestARefusalByThePeersListDoesNotSpendTheToken
+  Scenario: A refusal by the peer's list leaves the agent its token
+    Given the peer's list held here is stale
+    When the agent's token is refused and a fresh list arrives
+    Then the same token is exchanged
+
+  # @test:TestAPeerListThatCannotBeVouchedForIsNeverInstalled
+  Scenario: A list the peer did not sign is never taken
+    Given a list signed by another key, naming another issuer, older than the one held, from too far ahead, an agent token, or a list with a trailing newline
+    When the file is read
+    Then the list held stays in force and the failure is said once
+
+  # @test:TestThisSitesOwnAgentsNeverWaitForAPeerList
+  Scenario: This site's own agents never wait for a peer's list
+    Given no list from the peer has verified
+    When an agent enrolled here, or proved by its cluster, asks for its token
+    Then it is issued as before
+
+  # @test:TestAPeerRevocationRevokesTheBoundAgentHereOnce
+  Scenario: A peer's revocation of its agent revokes what this site issued it
+    Given this site issued the peer's agent a token
+    When the peer's list revokes the agent
+    Then this site revokes the agent it is bound to, as of the moment it read the list, with an actor and a reason, on its store and its record
+    And the same revocation read again revokes nothing more, so a token issued afterwards works
+
+  # @test:TestAMirrorNeverTouchesAnAgentBoundToAnotherIssuer
+  Scenario: A peer's list revokes only agents bound to that peer
+    Given the peer's list names an agent bound to a cluster, an agent enrolled here by key, and a token
+    When the list is read
+    Then nothing is revoked here
+
+  # @test:TestAMirrorTheFullListRefusedIsRetriedAsOfItsMoment
+  Scenario: A revocation this site's full list refused is tried again as of its moment
+    Given this site's revocation list is full when the peer's revocation is read
+    When the list has room again
+    Then the agent is revoked as of the moment the peer's revocation was first read
+
+  # @test:TestAPeerCannotFillThisSitesListByRevokingItsAgentAgainAndAgain
+  Scenario: A peer cannot fill this site's list by revoking its agent again and again
+    Given an operator here has revoked an agent bound to a peer
+    When the peer names that agent at a hundred moments in one list, then revokes it again every second
+    Then this site's list holds one mirror of the agent, the latest, and the operator's revocation beside it
+
+  # @test:TestRaiseReplacesOnlyAnEntryItCoversWhole
+  Scenario: A later mirror takes the place of only the earlier one it covers
+    Given the list holds a party's mirror, an operator's revocation of it, a ban and token entries
+    When the same peer mirrors the party again at a later moment
+    Then only the earlier mirror is replaced, and an earlier moment never replaces a later one
+
+  # @test:TestWhatIsRememberedOfAPeerIsBoundedByOneList
+  Scenario: What this site remembers of a peer is one list
+    Given a peer whose every list names twenty new subjects
+    When fifty lists are read
+    Then this site remembers twenty subjects, those of the list it holds
+
+  # @test:TestOneSubjectAtManyMomentsIsHandedOnOnceAtTheLatest
+  Scenario: A subject named at many moments is mirrored once
+    Given a peer list naming one subject at thirty moments
+    When it is read
+    Then the subject is handed on once, at its latest moment
+
+  # @test:TestTheSignedListVerifiesWithThisSitesKeysAndCarriesThePublicList
+  Scenario: This site's list is served signed, for a peer
+    Given revocations on this site's list
+    When a peer's carrier fetches the signed list
+    Then it verifies with this site's key set and carries the public list and nothing about who revoked or why
+
+  # @test:TestTwoDifferentListsAreNeverSignedForOneSecond
+  Scenario: One signed list per second
+    Given a list already signed for this second
+    When a revocation is added in the same second
+    Then the list for this second is unchanged and the revocation is in the next second's list
+
+  # @test:TestASignedListIsNeverAcceptedAsATokenAnywhere
+  Scenario: A signed list is never a token and a token is never a list
+    Given a signed list and an agent token, both signed by the same key
+    When each is presented where the other is expected
+    Then each is refused
+
+  # @test:TestTheCarrierWritesTheBodyByteForByteByRename
+  Scenario: The carrier writes what the peer served, whole
+    Given a peer serving its signed list
+    When the carrier fetches it once
+    Then the file holds the body byte for byte, replaced by rename, readable by another user
+
+  # @test:TestTheCarrierLeavesTheFileAsItWasOnAFailure
+  Scenario: The carrier keeps the file on a failure
+    Given a peer answering an error, a redirect, or a body larger than a list may be
+    When the carrier fetches
+    Then the file is left as it was

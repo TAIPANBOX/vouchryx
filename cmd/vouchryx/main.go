@@ -31,7 +31,12 @@
 //	VOUCHRYX_AGENTS           agents issued their own credential, optional; unset closes client_credentials
 //	VOUCHRYX_AGENTS_FILE      the same table in a file, read again every VOUCHRYX_AGENTS_RELOAD_SECONDS and on SIGHUP; not with VOUCHRYX_AGENTS;
 //	                          a file of no agents enrols nobody, and a removed agent's tokens are revoked
-//	VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path` per cluster whose service-account tokens prove an agent
+//	VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path[|peer]` per cluster whose service-account tokens prove an agent
+//	VOUCHRYX_PEER_REVOCATIONS `iss|path` or `iss|unread`, one per `|peer` issuer: its signed revocation list
+//	VOUCHRYX_PEER_REVOCATIONS_RELOAD_SECONDS  how often those files are read again, default 3, 1 to 30
+//
+// `vouchryx peer-sync --from <peer>/v1/revocations.jws --to <file>` is the
+// keyless carrier that writes a peer's signed list to that file (peersync.go).
 package main
 
 import (
@@ -50,6 +55,7 @@ import (
 	"github.com/TAIPANBOX/vouchryx/internal/api"
 	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
+	"github.com/TAIPANBOX/vouchryx/internal/peerlist"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 	"github.com/TAIPANBOX/vouchryx/internal/xaa"
 )
@@ -58,6 +64,9 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "peer-sync" {
+		os.Exit(peerSync(os.Args[2:], os.Stderr, nil))
+	}
 	os.Exit(run(os.Stderr, func(s *http.Server) error { return s.ListenAndServe() }))
 }
 
@@ -90,6 +99,7 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		// holds each peer to its own share (xaa.MaxReplayEntriesPerIssuer).
 		PeerReplay: xaa.NewReplayCache(),
 		Now:        time.Now,
+		Started:    time.Now(),
 	}
 	// The events writer opens before the store, because the start revokes
 	// agents removed while it was down (ReconcileEnrolled, invariant 35) and
@@ -204,9 +214,16 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 	// A hang-up reads every watched file again at once (invariant 33), so an
 	// operator who enrolled an agent neither waits for a tick nor restarts this:
 	// a restart in keyryx mode issues no token until the new working key starts.
+	// One subscription, handed to both watchers: the files and the peers' lists.
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
-	stopWatch := watchFiles(srv, hup)
+	filesHup, peersHup := fanOut(hup)
+
+	srv.PeerLists = peerLists(cfg)
+	stopPeers := watchPeerLists(srv, peersHup)
+	defer stopPeers()
+
+	stopWatch := watchFiles(srv, filesHup)
 	defer stopWatch()
 
 	if warn := bindWarning(cfg.Addr); warn != "" {
@@ -318,6 +335,106 @@ func loopReloads(srv *api.Server, keyTick, agentsTick <-chan time.Time, hup <-ch
 			logAgentReloads(srv)
 		case <-hup:
 			logReloads(srv)
+		}
+	}
+}
+
+// peerLists builds the held list of every peer whose file is read (invariant
+// 36), holding nothing until its first read verifies, and says at the start
+// what each peer line means.
+func peerLists(cfg config.Config) map[string]*peerlist.List {
+	out := map[string]*peerlist.List{}
+	for _, p := range cfg.PeerRevocations {
+		if p.Unread {
+			log.Printf("vouchryx: %s: the signed revocation list of the peer %s is NOT read (unread): a revocation "+
+				"at that site does not reach this one, and its agents are refused here only by a ban here",
+				config.PeerRevocationsVar, p.Iss)
+			continue
+		}
+		out[p.Iss] = peerlist.New(p.Iss, p.Path)
+		log.Printf("vouchryx: %s: reading the signed revocation list of the peer %s from %s every %v and on SIGHUP; "+
+			"its agents are refused while no list verifies or the one held is older than %v",
+			config.PeerRevocationsVar, p.Iss, p.Path, cfg.PeerListReload, peerlist.MaxAge)
+	}
+	return out
+}
+
+// watchPeerLists reads every peer's file at once, then every
+// cfg.PeerListReload and on every hang-up, on its own interval, independent of
+// the key sets', because a list ages in a minute. It returns the function that
+// stops it.
+func watchPeerLists(srv *api.Server, hup <-chan os.Signal) func() {
+	if len(srv.PeerLists) == 0 {
+		return func() {}
+	}
+	logPeerLists(srv)
+	t := time.NewTicker(srv.Cfg.PeerListReload)
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				logPeerLists(srv)
+			case <-hup:
+				logPeerLists(srv)
+			}
+		}
+	}()
+	// Stopping waits for the pass in flight, as the files' watcher does: a
+	// mirror writes to the store, which is closed after this returns.
+	return func() { t.Stop(); close(done); <-stopped }
+}
+
+// fanOut hands every value in delivers to both outputs. A value an output has
+// not yet taken is not queued twice: a pass already pending reads the files
+// the second hang-up asked for.
+func fanOut(in <-chan os.Signal) (<-chan os.Signal, <-chan os.Signal) {
+	a, b := make(chan os.Signal, 1), make(chan os.Signal, 1)
+	go func() {
+		for v := range in {
+			for _, out := range []chan os.Signal{a, b} {
+				select {
+				case out <- v:
+				default:
+				}
+			}
+		}
+	}()
+	return a, b
+}
+
+// logPeerLists is one pass over the peers' files: what changed, failed or
+// recovered said once, and every mirror by name.
+func logPeerLists(srv *api.Server) {
+	for _, p := range srv.ReadPeerLists() {
+		switch {
+		case p.Err != nil:
+			log.Printf("vouchryx: %s: the signed revocation list of %s was not taken, the list already held stays "+
+				"and ages from its own as_of: %v", config.PeerRevocationsVar, p.Iss, p.Err)
+		case p.Changed:
+			log.Printf("vouchryx: %s: holding the list %s signed as of %d, %d entr(ies)",
+				config.PeerRevocationsVar, p.Iss, p.AsOf, p.Entries)
+		}
+		if p.Recovered {
+			log.Printf("vouchryx: %s: the list file of %s at %s is usable again", config.PeerRevocationsVar, p.Iss, p.Path)
+		}
+		if len(p.Mirrored) > 0 {
+			durable := "kept across a restart"
+			switch {
+			case p.StoreErr != nil:
+				durable = fmt.Sprintf("NOT written to VOUCHRYX_REVOCATIONS_PATH (%v)", p.StoreErr)
+			case !p.Durable:
+				durable = "not kept across a restart, VOUCHRYX_REVOCATIONS_PATH is unset"
+			}
+			log.Printf("vouchryx: %s: %s revoked %v; every token they hold here, issued until now, is revoked; %s",
+				config.PeerRevocationsVar, p.Iss, p.Mirrored, durable)
+		}
+		for id, err := range p.Failed {
+			log.Printf("vouchryx: %s: %s revoked %s, which could NOT be revoked here yet (%v); tried again on every "+
+				"pass as of the moment it was first seen", config.PeerRevocationsVar, p.Iss, id, err)
 		}
 	}
 }
