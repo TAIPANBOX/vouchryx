@@ -39,6 +39,25 @@ Feature: An agent at another site gets this site's token without the doors trust
     Then nothing is issued and the operator's log says it was replayed
     And a fresh token from the same peer is still exchanged
 
+  # @test:TestAPeerAtItsOwnBoundIsRefusedAndSaysSo
+  Scenario: A peer that exchanges without limit is refused alone
+    Given a peer whose spent tokens fill its own share of this site's memory of them
+    When it presents one more token
+    Then nothing is issued and the operator's log says that peer is at its bound
+    And the caller is told nothing of which check refused it
+
+  # @test:TestANoisyPeerDoesNotRefuseAnotherPeer
+  Scenario: Another peer's flood does not stop this one
+    Given one peer at its own bound
+    When a different peer presents an honest token
+    Then this site issues its token
+
+  # @test:TestAFullPeerCacheStillRefusesEveryPeerUnderItsOwnReason
+  Scenario: The whole memory full still refuses everybody
+    Given this site's memory of spent peer tokens full across several peers
+    When any peer presents a token
+    Then nothing is issued and the operator's log says the whole memory is full
+
   # @test:TestARefusedPeerExchangeDoesNotSpendTheToken
   Scenario: A refused exchange leaves the agent its peer token
     Given a peer's agent that asked for an audience this site does not issue for

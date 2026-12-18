@@ -396,7 +396,9 @@ not a convenience.
     the same issuer onto one shared phantom principal), `iat` not more than
     60 seconds in the future, `exp` not past, `exp` at most one hour after
     `iat`; the `jti` not seen before for that issuer (a bounded in-memory
-    cache, pruned at `exp`); the resource, in `VOUCHRYX_RESOURCES` and equal
+    cache, pruned at `exp`, each identity provider holding at most 10,000
+    entries of its 50,000, `assertion_replay_issuer_full` in the log, the same
+    bounds and type as invariant 34's peer cache); the resource, in `VOUCHRYX_RESOURCES` and equal
     to the request's own `resource` parameter when both are given; the
     mapped subject's and the client's own agent identity, not revoked
     (`RevokedAny`, invariant 14's rule, applied here). Every non-success
@@ -1114,6 +1116,27 @@ not a convenience.
     issuer, or any other fourth field on a workload issuer, refuses the start.
     A peer's own revocations are not read here (README Limits): revoke at both
     sites, or ban here.
+
+    **The jti cache holds each peer to its own share.** `@claude 2026-12-18`:
+    the design is this repository's, open to reversal, taken to close the limit
+    the README named (one cache of 10,000 shared by every peer, so one peer
+    exchanging about thirty a second filled it in five minutes and every peer's
+    exchange was refused). `xaa.ReplayCache` now keeps two bounds, both failing
+    closed: an issuer holds at most `MaxReplayEntriesPerIssuer` (10,000), and
+    the cache at most `MaxReplayEntries` (50,000, five issuers at their own
+    bound). An issuer at its share is refused alone, `peer_replay_issuer_full`
+    in the log, and every other peer is served; the whole cache full is
+    `peer_replay_cache_full` and refuses everybody. A jti already spent is a
+    replay (`peer_assertion_replayed`) even from an issuer at its bound. The
+    count follows the entries (given back as each expires, forgotten at zero),
+    and the cache scans for expired entries only when the earliest has
+    expired. The bounds are constants, like `revoke.MaxEntries`, not settings;
+    the Cross App Access cache is the same type with the same bounds per
+    identity provider (invariant 18).
+    *(mutants: `scripts/replay-bound-mutants.sh`, R1 to R15 for the
+    per-issuer bound, each planted alone and required to fail the test named
+    beside it on an assertion, run by CI on every pull request, with three
+    teeth cases in `gates-have-teeth.sh`)
     *(gate: `scripts/agents-have-one-reading.sh` rule 4, every function under
     internal/api that verifies a workload assertion maps it with
     `.ForWorkload(<v>.Issuer, <v>.Subject)` and `ForWorkload` reads `byID` only
@@ -1138,7 +1161,18 @@ not a convenience.
     `TestAnOrdinaryWorkloadTokenIsStillUnboundAndReusable`,
     `TestWithNoPeerReplayCacheAPeerAssertionIsRefused`,
     `TestARefusedPeerExchangeDoesNotSpendTheToken`,
-    `TestAPeerTokenIsJudgedAndRememberedAtOneInstant` (`internal/api`);
+    `TestAPeerTokenIsJudgedAndRememberedAtOneInstant`,
+    `TestAPeerAtItsOwnBoundIsRefusedAndSaysSo`,
+    `TestANoisyPeerDoesNotRefuseAnotherPeer`,
+    `TestAFullPeerCacheStillRefusesEveryPeerUnderItsOwnReason` (`internal/api`);
+    `TestOneIssuerAtItsBoundIsRefusedAndOthersAreNot`,
+    `TestAReplayAtTheIssuersBoundIsStillAReplay`,
+    `TestAnIssuersRoomComesBackAsItsEntriesExpire`,
+    `TestTheTotalCeilingRefusesAnIssuerUnderItsOwnBound`,
+    `TestAnIssuerWithNothingLeftIsForgotten`,
+    `TestAnEntryIsGoneAtTheSecondItExpires`,
+    `TestAnEarlierExpiryRememberedLaterIsStillPruned`,
+    `TestTheDefaultBoundsLeaveRoomForSeveralIssuers` (`internal/xaa`);
     `TestAPeerSitesAgentIsIssuedACloudTokenByTheRealBinary`
     (`internal/manifest`, two built binaries as two sites, red with the cache
     unwired). Red first against a scaffold with the types and no rules (the

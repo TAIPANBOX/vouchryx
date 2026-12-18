@@ -90,7 +90,8 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		Replay: xaa.NewReplayCache(),
 		// The peer assertions' jti cache (invariant 34), its own so a flood of
 		// one grant cannot crowd the other's out; wired unconditionally for the
-		// same reason, and a peer assertion is refused while it is nil.
+		// same reason, and a peer assertion is refused while it is nil. It
+		// holds each peer to its own share (xaa.MaxReplayEntriesPerIssuer).
 		PeerReplay: xaa.NewReplayCache(),
 		Now:        time.Now,
 	}

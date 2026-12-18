@@ -145,7 +145,10 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 	if cred.peer != nil {
 		if err := s.PeerReplay.CheckAndRemember(cred.peer.Issuer, cred.peer.JTI, cred.peer.Expires, now); err != nil {
 			reason := "peer_assertion_replayed"
-			if errors.Is(err, xaa.ErrReplayCacheFull) {
+			switch {
+			case errors.Is(err, xaa.ErrReplayIssuerFull):
+				reason = "peer_replay_issuer_full"
+			case errors.Is(err, xaa.ErrReplayCacheFull):
 				reason = "peer_replay_cache_full"
 			}
 			deny("invalid_grant", reason, map[string]any{"assertion_iss": cred.peer.Issuer, "assertion_jti": cred.peer.JTI})

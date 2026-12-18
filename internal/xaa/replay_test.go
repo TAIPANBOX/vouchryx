@@ -170,6 +170,34 @@ func TestAnIssuerWithNothingLeftIsForgotten(t *testing.T) {
 	}
 }
 
+// The second an entry expires in is the second it stops counting.
+func TestAnEntryIsGoneAtTheSecondItExpires(t *testing.T) {
+	c := NewReplayCacheBounded(1, 100)
+	now := time.Now()
+	if err := c.CheckAndRemember("https://i.example", "a", now.Add(10*time.Second), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckAndRemember("https://i.example", "b", now.Add(time.Hour), now.Add(9*time.Second)); !errors.Is(err, ErrReplayIssuerFull) {
+		t.Fatalf("control: one second before its exp the entry still counts, got %v", err)
+	}
+	if err := c.CheckAndRemember("https://i.example", "b", now.Add(time.Hour), now.Add(10*time.Second)); err != nil {
+		t.Fatalf("at its exp the entry still counted: %v", err)
+	}
+}
+
+// An entry that expires sooner than the ones already held, remembered later,
+// is still pruned on time.
+func TestAnEarlierExpiryRememberedLaterIsStillPruned(t *testing.T) {
+	c := NewReplayCacheBounded(2, 100)
+	now := time.Now()
+	_ = c.CheckAndRemember("https://i.example", "late", now.Add(time.Hour), now)
+	_ = c.CheckAndRemember("https://i.example", "soon", now.Add(time.Minute), now)
+	after := now.Add(2 * time.Minute)
+	if err := c.CheckAndRemember("https://i.example", "next", now.Add(time.Hour), after); err != nil {
+		t.Fatalf("the entry that expired a minute ago still held the issuer's room: %v", err)
+	}
+}
+
 func jtiFor(i int) string {
 	// A cheap, collision-free id generator for the ceiling test: no need for
 	// randomness here, only distinctness.

@@ -2,6 +2,7 @@ package xaa
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -34,52 +35,92 @@ var ErrReplayCacheFull = errors.New("xaa: the replay cache is at its ceiling")
 // making it durable would put a store on the request path of every XAA
 // redemption, the same trade the DPoP replay window in agent-stack-go
 // already makes and documents.
+//
+// Two bounds, both failing closed. One issuer may hold at most perIssuer
+// entries (ErrReplayIssuerFull), so a noisy issuer refuses only itself; the
+// cache as a whole holds at most total (ErrReplayCacheFull), so the memory is
+// bounded however many issuers there are.
 type ReplayCache struct {
 	mu   sync.Mutex
 	seen map[string]int64 // "iss\x00jti" -> exp, Unix seconds
+	held map[string]int   // issuer -> entries it holds; absent at zero
+	// nextExp is the earliest exp in seen, so pruning scans only when
+	// something has expired. Valid while len(seen) > 0.
+	nextExp int64
 
 	perIssuer, total int
 }
 
-// NewReplayCache returns an empty cache.
+// NewReplayCache returns an empty cache with the default bounds.
 func NewReplayCache() *ReplayCache {
 	return NewReplayCacheBounded(MaxReplayEntriesPerIssuer, MaxReplayEntries)
 }
 
-// NewReplayCacheBounded returns an empty cache with the given bounds.
+// NewReplayCacheBounded returns an empty cache holding at most perIssuer
+// entries per issuer and total in all.
 func NewReplayCacheBounded(perIssuer, total int) *ReplayCache {
-	return &ReplayCache{seen: make(map[string]int64), perIssuer: perIssuer, total: total}
+	return &ReplayCache{seen: make(map[string]int64), held: make(map[string]int), perIssuer: perIssuer, total: total}
 }
 
 // CheckAndRemember reports whether (iss, jti) has been seen before pruning,
 // and if not, remembers it until exp. now is the caller's clock, so this is
 // testable without sleeping.
 //
-// Pruning runs on every call, the same choice internal/revoke.List.Add
-// makes: the cache is bounded by MaxReplayEntries and an assertion's own
-// lifetime is capped at one hour, so the amount of work this does per call
-// stays small in practice, and a caller under real load is exactly the
-// caller whose stale entries are also being produced fastest.
+// Entries are pruned as soon as one has expired (the earliest exp is kept, so
+// a call with nothing expired scans nothing): the cache is bounded and an
+// assertion's own lifetime is capped at one hour, so the scan stays small, and
+// a caller under real load is exactly the caller whose stale entries are also
+// being produced fastest. A repeat is judged before the bounds, so a spent jti
+// is a replay even from an issuer at its bound.
 func (c *ReplayCache) CheckAndRemember(iss, jti string, exp, now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	nowUnix := now.Unix()
-	for k, e := range c.seen {
-		if e <= nowUnix {
-			delete(c.seen, k)
-		}
+	if len(c.seen) > 0 && c.nextExp <= nowUnix {
+		c.prune(nowUnix)
 	}
 	key := iss + "\x00" + jti
 	if _, ok := c.seen[key]; ok {
 		return ErrReplayed
 	}
-	_ = c.perIssuer
+	if c.held[iss] >= c.perIssuer {
+		return ErrReplayIssuerFull
+	}
 	if len(c.seen) >= c.total {
 		return ErrReplayCacheFull
 	}
-	c.seen[key] = exp.Unix()
+	e := exp.Unix()
+	if len(c.seen) == 0 || e < c.nextExp {
+		c.nextExp = e
+	}
+	c.seen[key] = e
+	c.held[iss]++
 	return nil
 }
 
+// prune drops every entry that can no longer match a live assertion and
+// recomputes the earliest exp of those that remain.
+func (c *ReplayCache) prune(nowUnix int64) {
+	first := int64(0)
+	for k, e := range c.seen {
+		if e <= nowUnix {
+			delete(c.seen, k)
+			iss := k[:strings.IndexByte(k, 0)]
+			if c.held[iss]--; c.held[iss] <= 0 {
+				delete(c.held, iss)
+			}
+			continue
+		}
+		if first == 0 || e < first {
+			first = e
+		}
+	}
+	c.nextExp = first
+}
+
 // issuersHeld reports how many issuers the cache is tracking a count for.
-func (c *ReplayCache) issuersHeld() int { return 0 }
+func (c *ReplayCache) issuersHeld() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.held)
+}
