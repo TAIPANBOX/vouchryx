@@ -337,9 +337,19 @@ func TestRaiseReplacesOnlyAnEntryItCoversWhole(t *testing.T) {
 	if err := l.Raise(op); err != nil {
 		t.Fatal(err)
 	}
-	// An earlier moment does not replace a later one.
-	if err := l.Raise(at(0)); err != nil {
+	// An earlier moment does not replace a later one, even when it would
+	// expire later: the later moment covers more tokens, and only it may stay.
+	early := at(0)
+	early.Expires = now.Add(3 * time.Hour).Unix()
+	if err := l.Raise(early); err != nil {
 		t.Fatal(err)
+	}
+	kept := false
+	for _, e := range l.Active(now) {
+		kept = kept || (e.Actor == actor && e.IssuedBefore == now.Add(49*time.Second).Unix())
+	}
+	if !kept {
+		t.Fatal("a raise at an earlier moment replaced the later mirror")
 	}
 	// Nor does a raise replace a ban or a token's entry.
 	ban := at(2 * time.Minute)

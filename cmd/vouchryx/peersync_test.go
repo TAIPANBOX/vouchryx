@@ -99,16 +99,20 @@ func TestTheCarrierRefusesArgumentsThatCouldNotMeanWhatTheySay(t *testing.T) {
 		"not a URL":           {"--from", "forge.example/v1/revocations.jws", "--to", abs},
 		"another scheme":      {"--from", "file:///etc/passwd", "--to", abs},
 		"userinfo":            {"--from", "https://u:p@forge.example/x", "--to", abs},
-		"a relative target":   {"--from", "https://forge.example/x", "--to", "f.jws"},
-		"too often":           {"--from", "https://forge.example/x", "--to", abs, "--every", "500ms"},
-		"too seldom":          {"--from", "https://forge.example/x", "--to", abs, "--every", "31s"},
-		"a timeout too long":  {"--from", "https://forge.example/x", "--to", abs, "--timeout", "31s"},
-		"an argument":         {"--from", "https://forge.example/x", "--to", abs, "extra"},
-		"an unknown flag":     {"--from", "https://forge.example/x", "--to", abs, "--key", "k"},
-		"a timeout too short": {"--from", "https://forge.example/x", "--to", abs, "--timeout", "10ms"},
+		"a relative target":   {"--from", "https://127.0.0.1:1/x", "--to", "f.jws"},
+		"too often":           {"--from", "https://127.0.0.1:1/x", "--to", abs, "--every", "500ms"},
+		"too seldom":          {"--from", "https://127.0.0.1:1/x", "--to", abs, "--every", "31s"},
+		"a timeout too long":  {"--from", "https://127.0.0.1:1/x", "--to", abs, "--timeout", "31s"},
+		"an argument":         {"--from", "https://127.0.0.1:1/x", "--to", abs, "extra"},
+		"an unknown flag":     {"--from", "https://127.0.0.1:1/x", "--to", abs, "--key", "k"},
+		"a timeout too short": {"--from", "https://127.0.0.1:1/x", "--to", abs, "--timeout", "10ms"},
 	} {
+		// A carrier that started anyway fetches once from a port nobody
+		// listens on and stops at once, so it answers 0 rather than hanging.
 		var stderr bytes.Buffer
-		if code := peerSync(args, &stderr, nil); code != 2 {
+		stopped := make(chan struct{})
+		close(stopped)
+		if code := peerSync(args, &stderr, stopped); code != 2 {
 			t.Errorf("%s: the carrier started (%d)", name, code)
 		}
 	}
