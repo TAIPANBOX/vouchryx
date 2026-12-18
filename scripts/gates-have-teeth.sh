@@ -387,6 +387,22 @@ fault "mutants: a comment beside the mutated text" \
   pass ./scripts/quarantine-mutants.sh
 unset QUARANTINE_MUTANTS
 
+# Invariant 14's clock mutants, the same three cases: a named test that stops
+# checking, a mutant whose text moved, a comment. C15 alone, one package.
+export CLOCK_MUTANTS=C15
+fault "clock mutants: the named test stops checking what its mutant breaks" \
+  internal/agents/agents_test.go '			t.Errorf("an nbf %s was accepted", name)' '			_ = name' \
+  fail ./scripts/clock-mutants.sh
+
+fault "clock mutants: the mutated text moved, so the mutant measures nothing" \
+  internal/agents/agents.go '	if raw, present := claims["nbf"]; present {' '	if raw, has := claims["nbf"]; has {' \
+  fail ./scripts/clock-mutants.sh
+
+fault "clock mutants: a comment beside the mutated text" \
+  internal/agents/agents.go '	// nbf is optional (a kubelet' '	// nbf is optional, held here (a kubelet' \
+  pass ./scripts/clock-mutants.sh
+unset CLOCK_MUTANTS
+
 # Rule 4 (invariant 34): a verified workload names only the agent bound to the
 # issuer that verified it.
 fault "agents: the grant maps a workload by its subject alone" \

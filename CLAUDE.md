@@ -273,10 +273,41 @@ not a convenience.
     `jti` or `iat` is asked about with the empty id and the epoch, which is
     fail closed against subject entries. Invariant 7 is unchanged: a fresh
     delegation issued after the revocation moment is not covered.
+
+    **The `iat` the list is asked about is never later than this instant.**
+    `@claude 2026-12-18`, this repository's design, open to reversal: an
+    identity provider whose clock runs ahead mints `iat` in the future, and
+    asked with that `iat` a subject revocation made here before it covered
+    neither the token nor the delegation exchanged from it, silently. The
+    exchange asks the list and the pending removals (invariant 35) with
+    `min(iat, now)` for the subject and the actor token
+    (`issuedNoLaterThan`, api.go), and Cross App Access does the same with
+    its assertion's `iat`. A token cannot have been issued after the moment
+    it is read here, so the clamp only ever covers more. An input whose `iat`
+    sits more than 60 seconds ahead of this clock (`InputMaxSkew`, the bound
+    of `internal/agents.MaxSkew` and `internal/xaa.MaxSkew`), or whose `nbf`
+    does, or whose `nbf` is not a NumericDate, is refused with
+    `invalid_grant`, reason `subject_not_yet_valid` or `actor_not_yet_valid`
+    through `refuse` (invariants 5 and 11); one exactly 60 seconds ahead is
+    not. Cross App Access and the agent grant's workload assertion hold
+    `nbf` to the same rule (`assertion_not_yet_valid`, `ErrNotYetValid`).
     *(tests: `TestARevokedTokenIsNotLaunderedByExchange`,
     `TestRevokingAnAgentInsideTheChainStopsTheHandOffButNotAReissue`,
-    `TestRevokedAnyMatchesAPartyAtAnyPosition`; mutants: the lookup dropped, and
-    the list asked about the root alone, each caught. Scenarios:
+    `TestRevokedAnyMatchesAPartyAtAnyPosition`,
+    `TestATokenDatedAheadOfThisClockIsStillCoveredByARevocation`,
+    `TestAnInputTokenFromTheFutureIsRefused`, `TestAnInputNotYetValidIsRefused`,
+    `TestAnInputDatedUpToTheSkewAheadIsStillExchanged`,
+    `TestAnIdJagDatedAheadOfThisClockIsStillCoveredByARevocation`,
+    `TestAnIdJagNotYetValidIsRefused` (`internal/api`),
+    `TestAWorkloadTokenNotYetValidIsRefused` (`internal/agents`); the clock
+    tests red first against 6c6be03. Mutants: the lookup dropped, and the list
+    asked about the root alone, each caught; the clock rule's sixteen in
+    `scripts/clock-mutants.sh`, C1 to C16 (the clamp dropped for the subject,
+    for the actor and in the helper, the bound dropped, made inclusive and
+    made zero, `nbf` not read and a malformed one ignored, each refusal
+    logged under another reason, and the same for Cross App Access and the
+    workload assertion), each planted alone and required to fail its named
+    test on an assertion, run by CI on every pull request. Scenarios:
     `features/delegation.feature`)*
 
 15. **Scope follows the token.** An exchange that asks for no `scope` issues a

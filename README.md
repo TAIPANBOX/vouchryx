@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-609-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-631-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -756,7 +756,7 @@ line, both written every time.
 
 ## Testing
 
-459 tests. Tier T3: these are authorization decisions where a wrong answer is
+466 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
@@ -780,6 +780,14 @@ spent jti on a token for another agent of the same peer), and both
 `ForWorkload` faults, which `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`
 missed once the jti rule refused its cases first; its cases now carry a usable
 jti.
+
+**The clock rule of the exchange (invariant 14) is held by 16 named mutants,
+each killed by the test named beside it in `scripts/clock-mutants.sh`**, which
+CI runs on every pull request the same way: the list asked with the token's own
+`iat` for the subject, for the actor and in the helper, the 60-second bound
+dropped, made inclusive and made zero, `nbf` not read and a malformed one
+ignored, each refusal logged under another reason, and the same for Cross App
+Access and the agent grant's workload assertion.
 
 **The removal of an agent (invariant 35) is held by 54 named mutants, each
 killed by the test named beside it in `scripts/quarantine-mutants.sh`**, which
@@ -1106,7 +1114,10 @@ How this version works, and where each claim was run.
   revocation covers tokens issued at or before its second; a host clock that
   steps back between an issue and a removal (or a `POST /v1/revoke`) dates the
   entry before the token. Keep the clock disciplined (NTP slews rather than
-  steps).
+  steps). The other direction is held: an identity provider's token dated
+  ahead of this clock is asked about as of this clock's own instant, so a
+  revocation made here covers it, and one dated more than 60 seconds ahead
+  (by `iat` or `nbf`) is refused.
 - **Only agents are reconciled across a restart.** A Cross App Access client
   removed from `VOUCHRYX_CLIENTS`, or a trusted or workload issuer removed from
   its variable, keeps what it was already issued until that expires (five

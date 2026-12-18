@@ -96,6 +96,8 @@ jobs:
           check-latest: false
       - name: every named mutant is killed by its named test
         run: ./scripts/quarantine-mutants.sh
+      - name: every clock mutant is killed by its named test (invariant 14)
+        run: ./scripts/clock-mutants.sh
 
   security:
     runs-on: ubuntu-24.04

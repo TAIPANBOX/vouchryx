@@ -250,6 +250,50 @@ Feature: A delegation that can be proved, and ended
     When its holder exchanges it with a bound delegate credential
     Then nothing is issued and the log names the revocation
 
+  # @test:TestATokenDatedAheadOfThisClockIsStillCoveredByARevocation
+  Scenario: A token from an identity provider whose clock runs ahead is still covered by a revocation
+    Given a person, or an agent, revoked here a moment ago
+    And a token for them minted earlier by an identity provider whose clock runs thirty seconds ahead
+    When it is exchanged
+    Then nothing is issued and the log names the revocation
+
+  # @test:TestAnInputTokenFromTheFutureIsRefused
+  Scenario: A token dated further ahead than the allowed clock skew is refused
+    Given a subject token, or an actor token, whose issue time is more than sixty seconds ahead of this service
+    When it is exchanged
+    Then nothing is issued, the caller is told only invalid_grant, and the log says it is not yet valid
+
+  # @test:TestAnInputNotYetValidIsRefused
+  Scenario: A token not yet valid is refused
+    Given a subject token, or an actor token, whose not-before time is more than sixty seconds ahead, or unreadable
+    When it is exchanged
+    Then nothing is issued and the log says it is not yet valid
+
+  # @test:TestAnInputDatedUpToTheSkewAheadIsStillExchanged
+  Scenario: A token within the allowed clock skew is still exchanged
+    Given tokens dated exactly sixty seconds ahead of this service
+    When they are exchanged and nothing revokes them
+    Then a delegation is issued
+
+  # @test:TestAnIdJagDatedAheadOfThisClockIsStillCoveredByARevocation
+  Scenario: A Cross App Access assertion dated ahead is still covered by a revocation
+    Given a person, or the client's agent, revoked here a moment ago
+    And an assertion for them dated thirty seconds ahead of this service
+    When it is redeemed
+    Then no access token is issued and the log names the revocation
+
+  # @test:TestAnIdJagNotYetValidIsRefused
+  Scenario: A Cross App Access assertion not yet valid is refused
+    Given an assertion whose not-before time is more than sixty seconds ahead, or unreadable
+    When it is redeemed
+    Then no access token is issued and the log says it is not yet valid
+
+  # @test:TestAWorkloadTokenNotYetValidIsRefused
+  Scenario: A workload token not yet valid is refused
+    Given a workload token whose not-before time is more than sixty seconds ahead, or unreadable
+    When an agent presents it for its own credential
+    Then it authenticates nobody
+
   # @test:TestRevokingAnAgentInsideTheChainStopsTheHandOffButNotAReissue
   Scenario: Revoking an agent inside the chain stops the hand-off but not a reissue
     Given a token whose chain is a person, an agent and a second agent
