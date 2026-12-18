@@ -34,6 +34,7 @@ var (
 	ErrWrongClient      = errors.New("xaa: the assertion's client_id does not match the authenticated client")
 	ErrMissingClaims    = errors.New("xaa: the assertion is missing exp, iat or jti")
 	ErrIatInFuture      = errors.New("xaa: the assertion's iat is too far in the future")
+	ErrNotYetValid      = errors.New("xaa: the assertion's nbf is too far in the future, or not a NumericDate")
 	ErrExpired          = errors.New("xaa: the assertion has expired")
 	ErrTooLongLived     = errors.New("xaa: the assertion outlives its own one hour cap")
 )
@@ -108,6 +109,14 @@ func VerifyIDJAG(assertion, expectedAud, clientID string, find FindIssuerFunc, r
 	}
 	if time.Unix(iat, 0).After(now.Add(MaxSkew)) {
 		return Assertion{}, ErrIatInFuture
+	}
+	// nbf is optional (RFC 7519 4.1.5), held to the same skew as iat. One that
+	// is present and cannot be read is refused rather than ignored, because
+	// ignoring it is the fail-open direction.
+	if raw, present := claims["nbf"]; present {
+		if nbf, ok := asUnix(raw); !ok || time.Unix(nbf, 0).After(now.Add(MaxSkew)) {
+			return Assertion{}, ErrNotYetValid
+		}
 	}
 	if now.Unix() >= exp {
 		return Assertion{}, ErrExpired

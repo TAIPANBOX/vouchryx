@@ -50,6 +50,7 @@ func TestEachAssertionRefusalReachesTheLogUnderItsOwnReason(t *testing.T) {
 		xaa.ErrWrongClient:           "assertion_wrong_client",
 		xaa.ErrMissingClaims:         "assertion_missing_claims",
 		xaa.ErrIatInFuture:           "assertion_iat_in_future",
+		xaa.ErrNotYetValid:           "assertion_not_yet_valid",
 		xaa.ErrExpired:               "assertion_expired",
 		xaa.ErrTooLongLived:          "assertion_too_long_lived",
 		xaa.ErrReplayed:              "assertion_replayed",

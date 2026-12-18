@@ -266,7 +266,11 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	subject, subIss, err := s.verifyInput(r.PostForm.Get("subject_token"))
+	subject, subIss, err := s.verifyInput(r.PostForm.Get("subject_token"), now)
+	if errors.Is(err, errNotYetValid) {
+		deny("", "subject_not_yet_valid", map[string]any{"detail": err.Error()})
+		return
+	}
 	if err != nil {
 		deny("", "bad_subject_token", map[string]any{"detail": err.Error()})
 		return
@@ -329,9 +333,13 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// Every party in the chain is asked about, root first, because a subject
 	// revocation names a party wherever it stands; an input with no `jti` or
 	// no `iat` (an IdP's token) is asked about with the empty id and the
-	// epoch, which matches every subject entry naming it, fail closed.
+	// epoch, which matches every subject entry naming it, fail closed. The
+	// `iat` asked about is never later than this instant (issuedNoLaterThan):
+	// an identity provider whose clock runs ahead would otherwise date its
+	// token past a revocation made here before it, and the list would never
+	// cover it, nor the delegation exchanged from it.
 	subJTI, _ := subject["jti"].(string)
-	subIAT, _ := asUnix(subject["iat"])
+	subIAT := issuedNoLaterThan(subject, now)
 	if e, ok := s.Revs.RevokedAny(subJTI, append([]string{sub}, prior...), subIAT, now); ok {
 		deny(holder, "subject_revoked", map[string]any{
 			"jti": e.JTI, "subject": e.Subject, "actor": e.Actor, "reason": e.Reason,
@@ -339,7 +347,11 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	actor, actorIss, err := s.verifyInput(r.PostForm.Get("actor_token"))
+	actor, actorIss, err := s.verifyInput(r.PostForm.Get("actor_token"), now)
+	if errors.Is(err, errNotYetValid) {
+		deny(holder, "actor_not_yet_valid", map[string]any{"detail": err.Error()})
+		return
+	}
 	if err != nil {
 		deny(holder, "bad_actor_token", map[string]any{"detail": err.Error()})
 		return
@@ -362,9 +374,10 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// unexpired could present it here and come away with a delegation minted
 	// AFTER the revocation, which the list does not cover: a revocation
 	// laundered through the exchange. An actor token with no jti or iat is
-	// asked with the empty id and the epoch, fail closed, invariant 14's rule.
+	// asked with the empty id and the epoch, fail closed, invariant 14's rule,
+	// and with an `iat` never later than this instant, the same clamp.
 	actorJTI, _ := actor["jti"].(string)
-	actorIAT, _ := asUnix(actor["iat"])
+	actorIAT := issuedNoLaterThan(actor, now)
 	if e, ok := s.Revs.RevokedAny(actorJTI, []string{actorSub}, actorIAT, now); ok {
 		deny(actorSub, "actor_revoked", map[string]any{"jti": e.JTI, "subject": e.Subject, "actor": e.Actor, "reason": e.Reason})
 		return
@@ -542,7 +555,12 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 // verified against that issuer's keys, which is the right order: trying every
 // trusted issuer's keys in turn would mean one compromised issuer could mint
 // tokens claiming to be from any of the others.
-func (s *Server) verifyInput(token string) (map[string]any, string, error) {
+//
+// now is the exchange's one reading of the clock. A token whose `iat` sits
+// more than InputMaxSkew ahead of it, or whose `nbf` does (or is not a
+// NumericDate at all), is refused with errNotYetValid: the bound the agent
+// grant and Cross App Access already hold their own assertions to.
+func (s *Server) verifyInput(token string, now time.Time) (map[string]any, string, error) {
 	if token == "" {
 		return nil, "", fmt.Errorf("no token")
 	}
@@ -568,10 +586,40 @@ func (s *Server) verifyInput(token string) (map[string]any, string, error) {
 		// disciplined.
 		return nil, "", fmt.Errorf("no exp")
 	}
-	if s.now().Unix() >= int64(exp) {
+	if now.Unix() >= int64(exp) {
 		return nil, "", fmt.Errorf("expired")
 	}
+	if iat, ok := asUnix(claims["iat"]); ok && time.Unix(iat, 0).After(now.Add(InputMaxSkew)) {
+		return nil, "", fmt.Errorf("%w: iat %d is more than %s ahead", errNotYetValid, iat, InputMaxSkew)
+	}
+	if raw, present := claims["nbf"]; present {
+		if nbf, ok := asUnix(raw); !ok || time.Unix(nbf, 0).After(now.Add(InputMaxSkew)) {
+			return nil, "", fmt.Errorf("%w: nbf %v", errNotYetValid, raw)
+		}
+	}
 	return claims, iss, nil
+}
+
+// InputMaxSkew is how far ahead of this clock an input token's `iat` or `nbf`
+// may sit: the same 60 seconds internal/agents.MaxSkew and internal/xaa.MaxSkew
+// allow, so no grant is looser than another about the same identity provider.
+const InputMaxSkew = 60 * time.Second
+
+// errNotYetValid is an input token dated beyond InputMaxSkew ahead of this
+// clock, by `iat` or by `nbf`. The exchange names it apart from every other
+// failure of an input token, in the operator's log only (invariant 5).
+var errNotYetValid = errors.New("not yet valid")
+
+// issuedNoLaterThan is the `iat` the revocation list and the pending removals
+// are asked about for an input token: its own `iat`, but never later than
+// now, because a token cannot have been issued after the instant it is read
+// here. Without the clamp a token dated ahead of this clock (by up to
+// InputMaxSkew, which verifyInput allows) escaped every subject revocation
+// made here in that window: silent and fail open (invariant 14). A token with
+// no `iat` is asked about with the epoch, fail closed, as before.
+func issuedNoLaterThan(claims map[string]any, now time.Time) int64 {
+	iat, _ := asUnix(claims["iat"])
+	return min(iat, now.Unix())
 }
 
 // unverifiedIssuer reads `iss` from an unverified token, to choose which keys

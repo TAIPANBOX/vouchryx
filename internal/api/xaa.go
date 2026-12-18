@@ -106,8 +106,11 @@ func (s *Server) tokenJWTBearer(w http.ResponseWriter, r *http.Request) {
 	// (invariant 14's rule, applied here): issuedAt is the ASSERTION's own
 	// iat, so revoking either party at or after the moment it was minted
 	// covers this redemption, and one minted afterwards is not banned
-	// (invariant 7, unchanged).
-	if e, ok := s.Revs.RevokedAny("", []string{mappedSub, client.Agent}, result.IssuedAt, now); ok {
+	// (invariant 7, unchanged). The iat is never later than this instant: an
+	// assertion may sit up to xaa.MaxSkew ahead, and dated by its own iat it
+	// escaped a revocation made here inside that window (invariant 14).
+	issuedAt := min(result.IssuedAt, now.Unix())
+	if e, ok := s.Revs.RevokedAny("", []string{mappedSub, client.Agent}, issuedAt, now); ok {
 		deny("invalid_grant", "subject_revoked", map[string]any{
 			"jti": e.JTI, "subject": e.Subject, "actor": e.Actor, "reason": e.Reason,
 		})
@@ -121,7 +124,7 @@ func (s *Server) tokenJWTBearer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Nor for an agent whose removal the list has not taken yet (invariant 35).
-	if id, ok := s.removalPending([]string{mappedSub, client.Agent}, result.IssuedAt); ok {
+	if id, ok := s.removalPending([]string{mappedSub, client.Agent}, issuedAt); ok {
 		deny("invalid_grant", "removal_pending", map[string]any{"subject": id})
 		return
 	}
@@ -225,6 +228,8 @@ func xaaReasonFor(err error) string {
 		return "assertion_missing_claims"
 	case errors.Is(err, xaa.ErrIatInFuture):
 		return "assertion_iat_in_future"
+	case errors.Is(err, xaa.ErrNotYetValid):
+		return "assertion_not_yet_valid"
 	case errors.Is(err, xaa.ErrExpired):
 		return "assertion_expired"
 	case errors.Is(err, xaa.ErrTooLongLived):

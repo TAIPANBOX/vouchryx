@@ -367,6 +367,7 @@ var (
 	ErrWrongAudience    = errors.New("agents: the assertion's aud is not the one configured for its issuer")
 	ErrMissingClaims    = errors.New("agents: the assertion is missing sub, iat or exp")
 	ErrIatInFuture      = errors.New("agents: the assertion's iat is too far in the future")
+	ErrNotYetValid      = errors.New("agents: the assertion's nbf is too far in the future, or not a NumericDate")
 	ErrExpired          = errors.New("agents: the assertion has expired")
 	ErrTooLongLived     = errors.New("agents: the assertion outlives the one hour cap")
 )
@@ -464,6 +465,13 @@ func VerifyWorkloadAssertion(assertion string, find FindIssuerFunc, now time.Tim
 	}
 	if time.Unix(iat, 0).After(now.Add(MaxSkew)) {
 		return Workload{}, ErrIatInFuture
+	}
+	// nbf is optional (a kubelet's token carries one equal to its iat), held to
+	// the same skew. One that cannot be read is refused rather than ignored.
+	if raw, present := claims["nbf"]; present {
+		if nbf, ok := asUnix(raw); !ok || time.Unix(nbf, 0).After(now.Add(MaxSkew)) {
+			return Workload{}, ErrNotYetValid
+		}
 	}
 	if now.Unix() >= exp {
 		return Workload{}, ErrExpired
