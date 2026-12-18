@@ -150,7 +150,7 @@ M = [
   "\t\tif !s.Cfg.Agents.Enrolled(id) || iat <= at.Unix() {", "\t\tif true || at.IsZero() {",
   API, ["TestAnAgentEnrolledAgainWhileItsRemovalIsPendingIsNotRefused"]),
  ("M41", "with no watched file nothing retries a pending removal", "cmd/vouchryx/main.go",
-  "\tif files == 0 && srv.EnrolledPath == \"\" {", "\tif files == 0 {",
+  "\twatchAgents := cfg.AgentsPath() != \"\" || srv.EnrolledPath != \"\"\n", "\twatchAgents := cfg.AgentsPath() != \"\"\n",
   "cmd/vouchryx", ["TestWithNoWatchedFileAPendingRemovalIsStillRetried"]),
  ("M42", "a record behind memory is not written by the next pass", Q,
   " || s.recordStale() {", " {",

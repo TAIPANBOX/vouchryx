@@ -205,7 +205,7 @@ func TestAConfiguredServiceServesItsKeyOnTheConfiguredAddressWithBoundedTimeouts
 	// An operator reads which build and which issuer from the first lines.
 	for _, want := range []string{"version dev", "issuing as " + ourIss, "trusting 1 issuer(s)",
 		"VOUCHRYX_REVOCATIONS_PATH is unset", "VOUCHRYX_EVENTS_PATH is unset",
-		"VOUCHRYX_CLIENTS is unset", "VOUCHRYX_AGENTS is unset", "re-reading 1 watched file(s) and retrying any pending removal every 30s and on SIGHUP"} {
+		"VOUCHRYX_CLIENTS is unset", "VOUCHRYX_AGENTS is unset", "re-reading 1 watched file(s) every 30s and on SIGHUP"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("the startup log does not say %q:\n%s", want, logs)
 		}
@@ -552,6 +552,7 @@ func TestEachReloadPassSaysWhatHappenedToTheAgentsFile(t *testing.T) {
 func TestAHangUpReadsTheAgentsFileAtOnceEvenWithTheIntervalOff(t *testing.T) {
 	path := agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
 	t.Setenv("VOUCHRYX_JWKS_RELOAD_SECONDS", "0")
+	t.Setenv("VOUCHRYX_AGENTS_RELOAD_SECONDS", "0")
 	logs := captureLog(t)
 	cfg, err := config.FromEnv()
 	if err != nil {
@@ -585,7 +586,7 @@ func TestAHangUpReadsTheAgentsFileAtOnceEvenWithTheIntervalOff(t *testing.T) {
 // The interval reads the agents file too, without a hang-up.
 func TestTheIntervalReadsTheAgentsFileAgain(t *testing.T) {
 	path := agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
-	t.Setenv("VOUCHRYX_JWKS_RELOAD_SECONDS", "1")
+	t.Setenv("VOUCHRYX_AGENTS_RELOAD_SECONDS", "1")
 	captureLog(t)
 	cfg, err := config.FromEnv()
 	if err != nil {

@@ -95,6 +95,10 @@ type Config struct {
 	// KeyReload is how often the key set files of Trusted and Workloads are read
 	// again, VOUCHRYX_JWKS_RELOAD_SECONDS; 0 never (invariant 29).
 	KeyReload time.Duration
+	// AgentsReload is how often the agents file (and the pending-removal retry)
+	// is read again, VOUCHRYX_AGENTS_RELOAD_SECONDS; 0 never by interval, SIGHUP
+	// only (invariants 33 and 35).
+	AgentsReload time.Duration
 	// RevokeKeys are the bearer keys that may call POST /v1/revoke and
 	// POST /v1/revoke/lift. OPTIONAL, because making it required would stop
 	// every existing bring-up. When it is empty, both routes refuse every call
@@ -361,6 +365,10 @@ func FromEnv() (Config, error) {
 	c.Trusted = trusted
 	raw, set := os.LookupEnv("VOUCHRYX_JWKS_RELOAD_SECONDS")
 	if c.KeyReload, err = keyReloadFromEnv(raw, set); err != nil {
+		return c, err
+	}
+	raw, set = os.LookupEnv("VOUCHRYX_AGENTS_RELOAD_SECONDS")
+	if c.AgentsReload, err = agentsReloadFromEnv(raw, set); err != nil {
 		return c, err
 	}
 

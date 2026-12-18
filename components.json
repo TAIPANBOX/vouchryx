@@ -45,6 +45,7 @@
           "VOUCHRYX_AGENTS_FILE": { "required": false },
           "VOUCHRYX_WORKLOAD_ISSUERS": { "required": false },
           "VOUCHRYX_JWKS_RELOAD_SECONDS": { "required": false },
+          "VOUCHRYX_AGENTS_RELOAD_SECONDS": { "required": false },
           "VOUCHRYX_SIGNING_KEYS_PUBLISHED": { "required": false },
           "VOUCHRYX_SIGNER": { "required": false },
           "VOUCHRYX_KEYRYX_URL": { "required": false },
@@ -107,6 +108,10 @@
         "jwks_reload_default": {
           "value": "unset: the key set file of every trusted and workload issuer is read again every 30 seconds; 0 reads it at start only",
           "why": "optional because a bring-up with files that never change needs nothing from it, and the unset behaviour is the safe one for a provider that rotates its signing key: a refreshed file takes effect without a restart. A file that cannot be used never replaces the keys held (CLAUDE.md invariant 29). The number is how long an operator is willing to wait, not a value this service can infer."
+        },
+        "agents_reload_default": {
+          "value": "unset: the agents file and the retry of a pending removal are read again every 5 seconds; 0 reads the agents file at start and on SIGHUP only",
+          "why": "optional because a bring-up whose agents never change needs nothing from it, and the unset behaviour is the safe one for stopping an agent: a removal from the agents file is a quarantine, so it has its own interval, shorter than the key set files' (CLAUDE.md invariants 33 and 35). The number is how long an operator is willing to wait for a removal, not a value this service can infer."
         },
         "signing_key_conditional": {
           "value": "required unless VOUCHRYX_SIGNER=keyryx; in keyryx mode optional, and when set it is the migration's overlap key, published and never used to sign",

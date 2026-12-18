@@ -22,6 +22,30 @@ import (
 // take effect, and reading a few kilobytes that often costs nothing.
 const DefaultKeyReload = 30 * time.Second
 
+// DefaultAgentsReload is how often the agents file, and the retry of a removal
+// the revocation list could not take, is read again. A removal from the agents
+// file is a quarantine (invariants 33 and 35), so it gets an interval of its own,
+// shorter than the key set files', which are read for rotation rather than for
+// stopping an agent. Reading one file of at most 1 MiB that often costs nothing.
+const DefaultAgentsReload = 5 * time.Second
+
+// agentsReloadFromEnv reads VOUCHRYX_AGENTS_RELOAD_SECONDS with the rule of
+// keyReloadFromEnv: unset is DefaultAgentsReload, 0 is "never by interval"
+// (SIGHUP only), anything that is not a whole number of seconds up to a day
+// refuses the start naming the variable. The cap is compared before the
+// multiplication into a time.Duration (invariant 16).
+func agentsReloadFromEnv(raw string, set bool) (time.Duration, error) {
+	if !set || raw == "" {
+		return DefaultAgentsReload, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 || n > maxKeyReloadSeconds {
+		return 0, fmt.Errorf("VOUCHRYX_AGENTS_RELOAD_SECONDS is %q; it must be a whole number of seconds "+
+			"from 0 (read the agents file only on SIGHUP) to %d", raw, maxKeyReloadSeconds)
+	}
+	return time.Duration(n) * time.Second, nil
+}
+
 // maxKeyReloadSeconds caps VOUCHRYX_JWKS_RELOAD_SECONDS at a day. It is
 // compared before the multiplication into a time.Duration, the shape invariant
 // 16 closed for the TTL: a value past roughly 9.2e9 seconds wraps negative.

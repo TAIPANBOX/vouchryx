@@ -429,7 +429,7 @@ not a convenience.
     **Compacted while running, and a compaction never loses a write a caller was
     told about nor brings back a lifted ban.** `@claude 2026-12-18`: the design
     is this repository's, open to reversal. The watcher's pass
-    (`cmd/vouchryx` `logReloads`) asks `api.Server.CompactStore`, which compacts
+    (`cmd/vouchryx` `logAgentReloads`) asks `api.Server.CompactStore`, which compacts
     once the lines appended since the last rewrite reach the larger of 1,000
     and twice the live entries, or the file reaches the larger of 4 MiB and
     twice what the last rewrite left, or the store has refused a write
@@ -1129,8 +1129,17 @@ not a convenience.
 
     `VOUCHRYX_AGENTS_FILE` names a file holding the same table as
     `VOUCHRYX_AGENTS` (both set refuses the start). It is read again every
-    `VOUCHRYX_JWKS_RELOAD_SECONDS` and at once on SIGHUP, which every watched
-    file now honours (with the interval at `0`, SIGHUP is the only reread). A
+    `VOUCHRYX_AGENTS_RELOAD_SECONDS` and at once on SIGHUP, which every watched
+    file now honours (with the interval at `0`, SIGHUP is the only reread). The
+    agents file has an interval of its own, `@decided 2026-12-18` for the 1.0
+    design, because a removal from it is a quarantine and waits for the next
+    read: default 5 seconds, `0` never by interval, a whole number of seconds up
+    to a day, compared before it is multiplied into a duration (invariant 16),
+    anything else refusing the start naming the variable (invariant 8); it was
+    `VOUCHRYX_JWKS_RELOAD_SECONDS` (default 30) before, which now governs the key
+    set files alone (invariant 29). `watchFiles` runs two tickers, the key set
+    files' and the agents', and `loopReloads` takes both; a hang-up runs both
+    passes at once. A
     reread goes through the one reading the start uses (`config.parseAgents`:
     every line parses, no duplicate agent or workload, at least one agent, every
     workload issuer configured) plus the file's own checks (a regular file,
@@ -1175,7 +1184,13 @@ not a convenience.
     (`internal/api`, two hundred requests of an enrolled agent across the swap,
     none refused); `TestEachReloadPassSaysWhatHappenedToTheAgentsFile`,
     `TestAHangUpReadsTheAgentsFileAtOnceEvenWithTheIntervalOff`,
-    `TestTheIntervalReadsTheAgentsFileAgain` (`cmd/vouchryx`);
+    `TestTheIntervalReadsTheAgentsFileAgain`,
+    `TestTheAgentsTickReadsTheAgentsFileAndLeavesTheKeySetsAlone`,
+    `TestTheKeyTickReadsTheKeySetsAndLeavesTheAgentsFileAlone`,
+    `TestAHangUpReadsTheKeySetsAndTheAgentsFileTogether`,
+    `TestTheStartupLogSaysWhenTheAgentsFileIsReadOnlyOnAHangUp` (`cmd/vouchryx`),
+    `TestTheAgentsReloadIntervalIsReadAndAMalformedOneRefusesToStart`,
+    `TestTheTwoReloadIntervalsAreIndependent` (`internal/config`);
     `TestAnAgentIsEnrolledInTheRealBinaryWithoutARestart` (`internal/manifest`,
     the built binary, a real SIGHUP, red with SIGHUP unsubscribed, where a
     hang-up ends the process); the config, agents and main tests red first as a
@@ -1386,8 +1401,10 @@ not a convenience.
     enrolled does not authenticate there. An agent enrolled again is refused only
     for a token issued at or before its pending removal, the rule the list's
     entry will apply once taken. The watcher's pass runs whenever there is an enrolled record,
-    even with no watched file, every `VOUCHRYX_JWKS_RELOAD_SECONDS` and on SIGHUP
-    (with the interval at `0`, only on SIGHUP, which the startup log says).
+    even with no watched file, every `VOUCHRYX_AGENTS_RELOAD_SECONDS` and on SIGHUP
+    (with the interval at `0`, only on SIGHUP, which the startup log says). The
+    revocation store's compaction and the lock check ride the same pass
+    (invariants 17 and 38).
 
     **A removal is not lost to a stop.** With `VOUCHRYX_REVOCATIONS_PATH` set,
     the enrolled record (`<path>.enrolled`, `revoke.SaveEnrolled`: a temporary
@@ -1414,8 +1431,8 @@ not a convenience.
     it.
 
     **The timing, which the README states where an operator meets it.** New
-    tokens stop when the file is read again: every `VOUCHRYX_JWKS_RELOAD_SECONDS`
-    (default 30) or at once on SIGHUP, plus however long the file takes to
+    tokens stop when the file is read again: every `VOUCHRYX_AGENTS_RELOAD_SECONDS`
+    (default 5) or at once on SIGHUP, plus however long the file takes to
     arrive (a ConfigMap's kubelet sync). Tokens already held stop at a door at
     its next poll of `/v1/revocations` after that reread (tokenfuse's gateway:
     `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 seconds; the same

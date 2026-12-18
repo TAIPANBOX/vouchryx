@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-735-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-741-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -229,10 +229,16 @@ VOUCHRYX_SIGNING_KEYS_PUBLISHED  file mode only: a JWK Set file of public keys
                           publishes nothing. Not writable by group or others.
                           Read again while this runs; refused with keyryx
 VOUCHRYX_JWKS_RELOAD_SECONDS  how often the key set files of the trusted and
-                          the workload issuers, the published signing keys and
-                          the agents file are read again, default 30; 0 reads
-                          them at start and on SIGHUP only (CLAUDE.md invariants
-                          29 and 33). SIGHUP reads every one of them at once
+                          the workload issuers and the published signing keys
+                          are read again, default 30; 0 reads them at start and
+                          on SIGHUP only (CLAUDE.md invariants 29 and 32).
+                          SIGHUP reads every one of them at once
+VOUCHRYX_AGENTS_RELOAD_SECONDS  how often the agents file is read again, a
+                          pending removal retried and the revocation store
+                          compacted when due, default 5; 0 does those at start
+                          and on SIGHUP only. A whole number of seconds up to a
+                          day, anything else refuses the start (CLAUDE.md
+                          invariants 33 and 35)
 VOUCHRYX_TTL_SECONDS      default 300, capped at 3600
 VOUCHRYX_EVENTS_PATH      agent-event NDJSON; unset means nothing is recorded
 VOUCHRYX_REVOCATIONS_PATH revocations kept on disk across a restart; unset,
@@ -258,7 +264,7 @@ VOUCHRYX_AGENTS           agents issued their own credential, one per line:
                           `agent://td/path|unit|org|workload:<issuer>#<subject>`;
                           unset closes the client_credentials grant
 VOUCHRYX_AGENTS_FILE      the same table in a file, read again while this runs
-                          (every VOUCHRYX_JWKS_RELOAD_SECONDS and on SIGHUP), so
+                          (every VOUCHRYX_AGENTS_RELOAD_SECONDS and on SIGHUP), so
                           enrolling an agent needs no restart (CLAUDE.md
                           invariant 33). Not with VOUCHRYX_AGENTS. A regular file
                           of at most 1 MiB that neither group nor others can
@@ -553,7 +559,7 @@ echo "sha256:$(printf %s "$ENROLMENT_KEY" | sha256sum | cut -d' ' -f1)"
 **Enrolling an agent needs no restart** when the table is in
 `VOUCHRYX_AGENTS_FILE` (CLAUDE.md invariant 33). Write the new table beside the
 file, rename it over the file, and send the process a hang-up, or wait for the
-next `VOUCHRYX_JWKS_RELOAD_SECONDS` tick:
+next `VOUCHRYX_AGENTS_RELOAD_SECONDS` tick (5 seconds by default):
 
 ```bash
 cp agents agents.next && echo "agent://acme/scanner|agents|default|sha256:..." >> agents.next
@@ -594,7 +600,7 @@ a removal, the removal stays pending: every pass of the watcher tries it again
 and says so in the log until the list takes it, and the record keeps it with its
 moment, so a restart in between still revokes it. The watcher runs whenever
 there is a record, even with no watched file, every
-`VOUCHRYX_JWKS_RELOAD_SECONDS` and on SIGHUP; with that interval at `0`, only on
+`VOUCHRYX_AGENTS_RELOAD_SECONDS` and on SIGHUP; with that interval at `0`, only on
 SIGHUP. While a removal is pending, the exchange and Cross App Access refuse any
 request naming that agent (`removal_pending` in the log), because the list does
 not refuse it yet and a delegation made then would be dated after the removal;
@@ -614,7 +620,7 @@ How long each half takes, for an operator timing a quarantine:
 
 | What stops | When | Measured on stack-k8s, 2026-12-10 |
 |---|---|---|
-| new tokens for the removed agent | at the next reread: every `VOUCHRYX_JWKS_RELOAD_SECONDS` (default 30 s) or at once on SIGHUP, plus the time the file takes to arrive (a ConfigMap's kubelet sync) | about 43 s from the ConfigMap edit |
+| new tokens for the removed agent | at the next reread: every `VOUCHRYX_AGENTS_RELOAD_SECONDS` (default 5 s) or at once on SIGHUP, plus the time the file takes to arrive (a ConfigMap's kubelet sync) | about 43 s from the ConfigMap edit, with the reread then at 30 s |
 | tokens it already holds, at a door | that reread, plus the door's next poll of `/v1/revocations` (tokenfuse: `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 s) | 9.5 to 10.8 s from a revocation to the gateway's first refusal |
 | an agent removed while the service was down | at the start, from the enrolled record beside the store; then the door's next poll | |
 | a line whose credential, `unit` or `org` changed under the same agent id | never: that is the same agent, re-keyed or re-billed, not a removal; its tokens keep the old values for their life; revoke what it holds through `POST /v1/revoke` | |
@@ -756,10 +762,10 @@ line, both written every time.
 
 ## Testing
 
-513 tests. Tier T3: these are authorization decisions where a wrong answer is
+519 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 735 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 741 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -1013,7 +1019,7 @@ How this version works, and where each claim was run.
   stays beside the store: never remove it while the service runs; if it is
   removed or replaced, the watcher's pass logs a WARNING that one process per
   store is no longer enforced. The store is compacted while the service runs,
-  on the watcher's pass (every `VOUCHRYX_JWKS_RELOAD_SECONDS`, and only on
+  on the watcher's agents pass (every `VOUCHRYX_AGENTS_RELOAD_SECONDS`, and only on
   SIGHUP when that is `0`), once the lines appended since the last rewrite
   reach the larger of 1,000 and twice the live entries, or the file reaches
   the larger of 4 MiB and twice the size the last rewrite left, and at once
