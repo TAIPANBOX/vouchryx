@@ -33,6 +33,7 @@ var (
 	ErrWrongAudience    = errors.New("xaa: the assertion's aud does not name this service")
 	ErrWrongClient      = errors.New("xaa: the assertion's client_id does not match the authenticated client")
 	ErrMissingClaims    = errors.New("xaa: the assertion is missing exp, iat or jti")
+	ErrBadJTI           = errors.New("xaa: the assertion's jti is not 1 to 256 printable ASCII characters")
 	ErrIatInFuture      = errors.New("xaa: the assertion's iat is too far in the future")
 	ErrExpired          = errors.New("xaa: the assertion has expired")
 	ErrTooLongLived     = errors.New("xaa: the assertion outlives its own one hour cap")

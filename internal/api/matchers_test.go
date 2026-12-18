@@ -55,6 +55,7 @@ func TestEachAssertionRefusalReachesTheLogUnderItsOwnReason(t *testing.T) {
 		xaa.ErrReplayed:              "assertion_replayed",
 		xaa.ErrReplayCacheFull:       "assertion_replay_cache_full",
 		xaa.ErrReplayIssuerFull:      "assertion_replay_issuer_full",
+		xaa.ErrBadJTI:                "assertion_bad_jti",
 		delegation.ErrBadSignature:   "assertion_bad_signature",
 		delegation.ErrAlgNotAllowed:  "assertion_bad_signature",
 		delegation.ErrNoKid:          "assertion_bad_signature",

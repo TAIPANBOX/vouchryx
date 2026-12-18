@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -315,6 +316,38 @@ func TestHostileAssertionsAreRefusedNeverPanic(t *testing.T) {
 			}()
 			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, find, NewReplayCache(), now); err == nil {
 				t.Fatalf("hostile input %q verified", name)
+			}
+		})
+	}
+}
+
+// The jti is kept in the replay cache until the assertion expires and is
+// written to the operator's log, so its size and its characters are bounded,
+// the same rule a peer's jti already has (invariant 34). The cache is bounded
+// in entries; this bounds each entry.
+func TestAnIdJagWithAnUnusableJTIIsRefused(t *testing.T) {
+	idp := genKey(t)
+	now := time.Now()
+	for name, jti := range map[string]string{
+		"257 bytes":      strings.Repeat("j", 257),
+		"a space":        "has space",
+		"a newline":      "line\nbreak",
+		"a control char": "tab\tbed",
+		"non-ASCII":      "j\u00e9ti",
+		"a NUL":          "a\x00b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"jti": jti}))
+			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrBadJTI) {
+				t.Fatalf("%s: got %v, want ErrBadJTI", name, err)
+			}
+		})
+	}
+	for name, jti := range map[string]string{"256 bytes": strings.Repeat("j", 256), "one byte": "j", "a UUID": "3f2b8c1e-7a44-4d0e-9a51-0c6d2b7e9f13", "all printable": "!~"} {
+		t.Run("ok "+name, func(t *testing.T) {
+			tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"jti": jti}))
+			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); err != nil {
+				t.Fatalf("%s was refused: %v", name, err)
 			}
 		})
 	}

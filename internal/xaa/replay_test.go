@@ -2,6 +2,7 @@ package xaa
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -195,6 +196,50 @@ func TestAnEarlierExpiryRememberedLaterIsStillPruned(t *testing.T) {
 	after := now.Add(2 * time.Minute)
 	if err := c.CheckAndRemember("https://i.example", "next", now.Add(time.Hour), after); err != nil {
 		t.Fatalf("the entry that expired a minute ago still held the issuer's room: %v", err)
+	}
+}
+
+// A prune that leaves entries with different expiries keeps the EARLIEST of
+// them as the next time to scan: kept as the latest, the one that expires
+// first would hold its issuer's room for as long as the last.
+func TestAPruneKeepsTheEarliestRemainingExpiry(t *testing.T) {
+	c := NewReplayCacheBounded(3, 100)
+	now := time.Now()
+	_ = c.CheckAndRemember("https://i.example", "a", now.Add(time.Minute), now)
+	_ = c.CheckAndRemember("https://i.example", "c", now.Add(60*time.Minute), now)
+	_ = c.CheckAndRemember("https://i.example", "b", now.Add(10*time.Minute), now)
+	// a expires and is pruned; b and c remain, and d fills the bound.
+	if err := c.CheckAndRemember("https://i.example", "d", now.Add(60*time.Minute), now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckAndRemember("https://i.example", "e", now.Add(60*time.Minute), now.Add(11*time.Minute)); err != nil {
+		t.Fatalf("b expired at ten minutes and still held the issuer's room at eleven: %v", err)
+	}
+}
+
+// The cache is one lock over three fields; many callers at once must leave
+// them agreeing. Meaningful under -race, which CI runs and the mutant script
+// runs this package with.
+func TestManyCallersAtOnceLeaveTheCountsTrue(t *testing.T) {
+	c := NewReplayCacheBounded(1000, 100000)
+	now := time.Now()
+	exp := now.Add(time.Hour)
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				_ = c.CheckAndRemember("https://i"+jtiFor(i%4)+".example", jtiFor(g*1000+i), exp, now)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := c.issuersHeld(); n != 4 {
+		t.Fatalf("%d issuers tracked, want 4", n)
+	}
+	if err := c.CheckAndRemember("https://ia.example", jtiFor(0), exp, now); !errors.Is(err, ErrReplayed) {
+		t.Fatalf("a jti remembered under load was forgotten: %v", err)
 	}
 }
 
