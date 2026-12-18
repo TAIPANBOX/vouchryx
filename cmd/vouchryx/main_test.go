@@ -552,6 +552,7 @@ func TestEachReloadPassSaysWhatHappenedToTheAgentsFile(t *testing.T) {
 func TestAHangUpReadsTheAgentsFileAtOnceEvenWithTheIntervalOff(t *testing.T) {
 	path := agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
 	t.Setenv("VOUCHRYX_JWKS_RELOAD_SECONDS", "0")
+	t.Setenv("VOUCHRYX_AGENTS_RELOAD_SECONDS", "0")
 	logs := captureLog(t)
 	cfg, err := config.FromEnv()
 	if err != nil {
@@ -585,7 +586,7 @@ func TestAHangUpReadsTheAgentsFileAtOnceEvenWithTheIntervalOff(t *testing.T) {
 // The interval reads the agents file too, without a hang-up.
 func TestTheIntervalReadsTheAgentsFileAgain(t *testing.T) {
 	path := agentsFileEnv(t, agentLine(triageAgent, "triage-key-0123456789"))
-	t.Setenv("VOUCHRYX_JWKS_RELOAD_SECONDS", "1")
+	t.Setenv("VOUCHRYX_AGENTS_RELOAD_SECONDS", "1")
 	captureLog(t)
 	cfg, err := config.FromEnv()
 	if err != nil {

@@ -257,7 +257,7 @@ func watchFiles(srv *api.Server, hup <-chan os.Signal) func() {
 	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stopped)
-		loopReloads(srv, tick, hup, done)
+		loopReloads(srv, tick, nil, hup, done)
 	}()
 	// Stopping waits for the pass in flight, so no pass runs while the store
 	// it compacts is being closed.
@@ -266,12 +266,14 @@ func watchFiles(srv *api.Server, hup <-chan os.Signal) func() {
 
 // loopReloads runs a pass on every tick and every hang-up until done closes. A
 // nil tick never fires, which is what VOUCHRYX_JWKS_RELOAD_SECONDS=0 means.
-func loopReloads(srv *api.Server, tick <-chan time.Time, hup <-chan os.Signal, done <-chan struct{}) {
+func loopReloads(srv *api.Server, tick, agentsTick <-chan time.Time, hup <-chan os.Signal, done <-chan struct{}) {
 	for {
 		select {
 		case <-done:
 			return
 		case <-tick:
+			logReloads(srv)
+		case <-agentsTick:
 			logReloads(srv)
 		case <-hup:
 			logReloads(srv)

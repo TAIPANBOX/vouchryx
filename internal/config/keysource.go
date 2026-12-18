@@ -22,6 +22,9 @@ import (
 // take effect, and reading a few kilobytes that often costs nothing.
 const DefaultKeyReload = 30 * time.Second
 
+// DefaultAgentsReload is how often the agents file is read again (scaffold).
+const DefaultAgentsReload = 5 * time.Second
+
 // maxKeyReloadSeconds caps VOUCHRYX_JWKS_RELOAD_SECONDS at a day. It is
 // compared before the multiplication into a time.Duration, the shape invariant
 // 16 closed for the TTL: a value past roughly 9.2e9 seconds wraps negative.
