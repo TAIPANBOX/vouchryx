@@ -248,3 +248,20 @@ func TestAHostileOrWrongWorkloadTokenIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// The same clock rule as the token exchange and Cross App Access (invariant
+// 14): an `nbf` more than the skew ahead, or one that is not a NumericDate, is
+// refused rather than ignored, and one exactly at the edge is not.
+func TestAWorkloadTokenNotYetValidIsRefused(t *testing.T) {
+	c := newCluster(t)
+	edge := c.token(t, at, map[string]any{"nbf": at.Add(MaxSkew).Unix()}, nil)
+	if _, err := VerifyWorkloadAssertion(edge, c.find(), at); err != nil {
+		t.Fatalf("control: an nbf exactly at the skew was refused: %v", err)
+	}
+	for name, nbf := range map[string]any{"ahead": at.Add(MaxSkew + time.Second).Unix(), "malformed": "soon"} {
+		tok := c.token(t, at, map[string]any{"nbf": nbf}, nil)
+		if _, err := VerifyWorkloadAssertion(tok, c.find(), at); err == nil {
+			t.Errorf("an nbf %s was accepted", name)
+		}
+	}
+}
