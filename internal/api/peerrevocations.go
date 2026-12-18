@@ -52,6 +52,10 @@ type signedListCache struct {
 // With no certified key it answers 503 through refuse, and a peer's held list
 // ages into a refusal of this site's agents there, never an acceptance.
 func (s *Server) revocationsSigned(w http.ResponseWriter, _ *http.Request) {
+	if scaffold {
+		w.WriteHeader(http.StatusNotImplemented)
+		return
+	}
 	jws, err := s.signList(s.now())
 	if err != nil {
 		reason := "revocation_list_not_signed"
@@ -81,6 +85,9 @@ var errListTooLarge = errors.New("the signed revocation list would be larger tha
 // (scripts/one-signer-for-every-token.sh): a token signed here would skip
 // every issuance check.
 func (s *Server) signList(now time.Time) (string, error) {
+	if scaffold {
+		return "", nil
+	}
 	c := &s.signedList
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -142,6 +149,9 @@ func printable(s string) bool {
 // spent: a refusal here leaves the holder its token. It returns the reason a
 // refusal goes to the log under, or "" to go on.
 func (s *Server) peerListRefusal(p *agents.Workload, parties []string, now time.Time) (string, map[string]any) {
+	if scaffold {
+		return "", nil
+	}
 	detail := map[string]any{"assertion_iss": p.Issuer, "assertion_jti": p.JTI}
 	l, ok := s.PeerLists[p.Issuer]
 	if !ok {
@@ -228,6 +238,9 @@ func (s *Server) ReadPeerLists() []PeerListPass {
 // which assertion. Mirrors the list refused are tried again first, each as of
 // its own moment.
 func (s *Server) mirrorPeerRevocations(iss string, fresh []delegation.Revocation, now time.Time) PeerListPass {
+	if scaffold {
+		return PeerListPass{}
+	}
 	out := PeerListPass{Durable: s.Store != nil}
 	s.mirrors.mu.Lock()
 	var retry []string

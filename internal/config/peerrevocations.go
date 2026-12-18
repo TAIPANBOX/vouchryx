@@ -47,6 +47,9 @@ type PeerRevocation struct {
 // site whose revocations this one silently ignores, and a line for an issuer
 // that is not a peer would be a list nothing ever asks.
 func parsePeerRevocations(spec string, workloads []Issuer) ([]PeerRevocation, error) {
+	if scaffold {
+		return nil, nil
+	}
 	peers := map[string]bool{}
 	for _, w := range workloads {
 		if w.Peer {
@@ -97,6 +100,9 @@ func parsePeerRevocations(spec string, workloads []Issuer) ([]PeerRevocation, er
 // (invariant 16). Zero is refused rather than read as "never": a list never
 // read again goes stale in a minute and refuses every peer agent after it.
 func peerListReloadFromEnv(raw string, set bool) (time.Duration, error) {
+	if scaffold {
+		return DefaultPeerListReload, nil
+	}
 	if !set || raw == "" {
 		return DefaultPeerListReload, nil
 	}

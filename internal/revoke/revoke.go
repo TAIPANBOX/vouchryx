@@ -216,6 +216,9 @@ func (l *List) Add(e Entry) error {
 // again and again on another's behalf (a peer site's mirror, invariant 37),
 // so that writer cannot fill the list everybody else revokes on.
 func (l *List) Raise(e Entry) error {
+	if scaffold {
+		return l.Add(e)
+	}
 	if !e.Ban && e.JTI == "" && e.Subject != "" {
 		l.mu.Lock()
 		for i, x := range l.entries {

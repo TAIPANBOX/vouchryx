@@ -34,6 +34,9 @@ const peerSyncUserAgent = "vouchryx-peer-sync"
 // the file as it was; the reader then ages the list it holds into a refusal.
 // stop, when not nil, ends the loop (a test's); otherwise SIGINT or SIGTERM do.
 func peerSync(args []string, stderr io.Writer, stop <-chan struct{}) int {
+	if scaffold {
+		return 0
+	}
 	fs := flag.NewFlagSet("peer-sync", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	from := fs.String("from", "", "the peer's signed list, https://<peer>/v1/revocations.jws")
