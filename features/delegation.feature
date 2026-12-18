@@ -253,6 +253,87 @@ Feature: A delegation that can be proved, and ended
     When its holder exchanges it with a bound delegate credential
     Then nothing is issued and the log names the revocation
 
+  # @test:TestATokenDatedAheadOfThisClockIsStillCoveredByARevocation
+  Scenario: A token minted before a revocation by an identity provider whose clock runs ahead is refused
+    Given a token for a person, or an agent, minted a second before they are revoked here
+    And the identity provider's clock runs thirty seconds ahead, so the token is dated after the revocation
+    When it is exchanged at once, a second later, half a minute later, or after more than a minute
+    Then nothing is issued each time and the log names the revocation
+
+  # @test:TestAForeignTokenIssuedWithinTheSkewAfterARevocationIsRefused
+  Scenario: A token from another issuer minted within a minute after a revocation waits out that minute
+    Given a person, or an agent, revoked here
+    When a token for them from an identity provider, minted sixty seconds after the revocation, is exchanged
+    Then nothing is issued and the log names the revocation
+    And a token minted sixty-one seconds after it is exchanged
+
+  # @test:TestAnOwnTokenIssuedAfterARevocationIsExchangedAtOnce
+  Scenario: This service's own credential issued after a revocation works at once
+    Given an agent revoked here
+    When it is given its own credential by this service a second later and presents it as the actor
+    Then a delegation is issued
+
+  # @test:TestAPendingRemovalIsAskedAboutWithTheClampedIat
+  Scenario: A token dated ahead is refused while its agent's removal is pending
+    Given an agent whose removal the full list has not yet taken
+    And a token for it minted before the removal by an identity provider thirty seconds ahead
+    When it is exchanged well after the removal
+    Then nothing is issued and the log says the removal is pending
+
+  # @test:TestAnInputIsJudgedAtTheExchangesOneReadingOfTheClock
+  Scenario: An exchange judges its tokens at the one moment it read the clock
+    Given a subject token that expires one second after the exchange begins
+    When the clock moves on while the exchange runs
+    Then a delegation is issued
+
+  # @test:TestAnInputTokenFromTheFutureIsRefused
+  Scenario: A token dated further ahead than the allowed clock skew, or not dated at all, is refused
+    Given a subject token, or an actor token, whose issue time is more than sixty seconds ahead of this service, or is a string, negative or absurdly large
+    When it is exchanged
+    Then nothing is issued, the caller is told only invalid_grant, and the log says it is not yet valid
+
+  # @test:TestAnInputNotYetValidIsRefused
+  Scenario: A token not yet valid is refused
+    Given a subject token, or an actor token, whose not-before time is more than sixty seconds ahead, or is null, a string, negative or absurdly large
+    When it is exchanged
+    Then nothing is issued and the log says it is not yet valid
+
+  # @test:TestAnInputDatedUpToTheSkewAheadIsStillExchanged
+  Scenario: A token within the allowed clock skew is still exchanged
+    Given tokens dated exactly sixty seconds ahead of this service
+    When they are exchanged and nothing revokes them
+    Then a delegation is issued
+
+  # @test:TestAnIdJagDatedAheadOfThisClockIsStillCoveredByARevocation
+  Scenario: A Cross App Access assertion minted before a revocation and dated ahead is refused
+    Given an assertion for a person, or the client's agent, minted a second before they are revoked here and dated thirty seconds ahead
+    When it is redeemed at once, a second later, half a minute later, or after more than a minute
+    Then no access token is issued each time and the log names the revocation
+
+  # @test:TestAForeignIdJagIssuedWithinTheSkewAfterARevocationIsRefused
+  Scenario: A Cross App Access assertion minted within a minute after a revocation waits out that minute
+    Given a person revoked here
+    When an assertion for them minted sixty seconds later is redeemed
+    Then no access token is issued
+    And one minted sixty-one seconds later is redeemed
+
+  # @test:TestAnIdJagNotYetValidIsRefused
+  Scenario: A Cross App Access assertion not yet valid, or not dated, is refused
+    Given an assertion whose not-before time is more than sixty seconds ahead, or whose issue or not-before time is a string, negative or absurdly large
+    When it is redeemed
+    Then no access token is issued and the log says which
+
+  # @test:TestAWorkloadTokenNotYetValidIsRefused
+  Scenario: A workload token not yet valid, or not dated, is refused
+    Given a workload token whose not-before time is more than sixty seconds ahead, or whose issue or not-before time is unreadable or absurdly large
+    When an agent presents it for its own credential
+    Then it authenticates nobody
+
+  # @test:TestOnlyADateInRangeIsRead
+  Scenario: A date is read only when it is one
+    Given a date claim that is a number of seconds from 1970 to the end of year 9999
+    Then it is read, and anything else, however large, is not a date
+
   # @test:TestRevokingAnAgentInsideTheChainStopsTheHandOffButNotAReissue
   Scenario: Revoking an agent inside the chain stops the hand-off but not a reissue
     Given a token whose chain is a person, an agent and a second agent

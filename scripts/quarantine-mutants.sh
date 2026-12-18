@@ -144,7 +144,7 @@ M = [
   "s.removalPending([]string{actorSub}, actorIAT)", "s.removalPending(nil, actorIAT)",
   API, ["TestADelegationIsNotMadeForAnAgentWhoseRemovalIsPending"]),
  ("M39", "Cross App Access does not ask about a pending removal", "internal/api/xaa.go",
-  "s.removalPending([]string{mappedSub, client.Agent}, result.IssuedAt)", "s.removalPending(nil, result.IssuedAt)",
+  "s.removalPending([]string{mappedSub, client.Agent}, issuedAt)", "s.removalPending(nil, issuedAt)",
   API, ["TestAnIdJagForAnAgentWhoseRemovalIsPendingIsRefused"]),
  ("M40", "an agent enrolled again is refused for every token", Q,
   "\t\tif !s.Cfg.Agents.Enrolled(id) || iat <= at.Unix() {", "\t\tif true || at.IsZero() {",

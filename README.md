@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-634-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-709-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -756,7 +756,7 @@ line, both written every time.
 
 ## Testing
 
-474 tests. Tier T3: these are authorization decisions where a wrong answer is
+487 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
 The badge counts runs, subtests included: 634 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
@@ -794,6 +794,18 @@ swapped or equal, the prune keeping the latest expiry, the lock removed (run
 under `-race`), the quiet peer refused through the door, the Cross App Access
 jti rule dropped, off by one or letting a space through, and the log reasons
 (peer bound, peer whole cache, Cross App Access bound, unusable jti).
+
+**The clock rule of the exchange (invariant 14) is held by 27 named mutants,
+each killed by the test named beside it in `scripts/clock-mutants.sh`**, which
+CI runs on every pull request the same way: the clamp and the 60-second offset
+dropped, halved, or applied to this service's own tokens, the bound dropped,
+made inclusive and made zero, `iat` or `nbf` not read and an unreadable date
+accepted, the NumericDate reader taking any number, the exchange reading the
+clock a second time, the pending removals asked with another `iat`, each
+refusal logged under another reason, and the same for Cross App Access and the
+agent grant's workload assertion. The tests move the clock between the
+revocation and the exchange (0, 1, 29, 59 and 61 seconds), because a clock
+frozen across both let a rule that held for one second pass them.
 
 **The removal of an agent (invariant 35) is held by 54 named mutants, each
 killed by the test named beside it in `scripts/quarantine-mutants.sh`**, which
@@ -1133,6 +1145,26 @@ How this version works, and where each claim was run.
   steps back between an issue and a removal (or a `POST /v1/revoke`) dates the
   entry before the token. Keep the clock disciplined (NTP slews rather than
   steps).
+- **A token from another issuer is judged as if minted up to 60 seconds before
+  its `iat`.** An identity provider's clock may run up to 60 seconds ahead of
+  this one, so a subject revocation covers a token from another issuer (an
+  identity provider's subject or actor token, a Cross App Access assertion)
+  whose `iat`, clamped to this clock, less 60 seconds is at or before the
+  revocation. A token minted before the revocation is refused however far
+  ahead its issuer's clock ran within that minute. The decided price: a token
+  from that issuer re-issued within 60 seconds after a subject revocation is
+  refused too, and the re-issue works from the 61st second. This service's own
+  tokens (an agent's own credential, a hand-off) work from the next second.
+- **An identity provider whose clock runs more than 60 seconds ahead is
+  refused, from this version on.** Every subject or actor token whose `iat` or
+  `nbf` is more than 60 seconds ahead of this clock, or is present and not a
+  NumericDate (a string, `null`, a negative or an absurdly large number), is
+  answered `invalid_grant` until that clock catches up; the log says
+  `subject_not_yet_valid` or `actor_not_yet_valid`. Earlier versions checked
+  only `exp` here. Cross App Access logs `assertion_iat_in_future`,
+  `assertion_not_yet_valid` or `assertion_bad_numeric_date`; the agent grant
+  logs `client_assertion_refused` with the reason in its detail. An `nbf` of
+  `0` or equal to `iat` (Keycloak, Entra ID, a kubelet) is unaffected.
 - **Only agents are reconciled across a restart.** A Cross App Access client
   removed from `VOUCHRYX_CLIENTS`, or a trusted or workload issuer removed from
   its variable, keeps what it was already issued until that expires (five

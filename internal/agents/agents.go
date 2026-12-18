@@ -50,6 +50,7 @@ import (
 	"time"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
+	"github.com/TAIPANBOX/vouchryx/internal/numericdate"
 )
 
 // AuthSource values, the `auth_src` claim on an agent token: how the agent
@@ -367,6 +368,8 @@ var (
 	ErrWrongAudience    = errors.New("agents: the assertion's aud is not the one configured for its issuer")
 	ErrMissingClaims    = errors.New("agents: the assertion is missing sub, iat or exp")
 	ErrIatInFuture      = errors.New("agents: the assertion's iat is too far in the future")
+	ErrNotYetValid      = errors.New("agents: the assertion's nbf is too far in the future")
+	ErrBadNumericDate   = errors.New("agents: the assertion's iat, exp or nbf is not a NumericDate")
 	ErrExpired          = errors.New("agents: the assertion has expired")
 	ErrTooLongLived     = errors.New("agents: the assertion outlives the one hour cap")
 )
@@ -456,14 +459,29 @@ func VerifyWorkloadAssertion(assertion string, find FindIssuerFunc, now time.Tim
 	if !oneAudience(claims["aud"], aud) {
 		return Workload{}, ErrWrongAudience
 	}
+	// A date claim that is present must read as one (internal/numericdate);
+	// a huge value once wrapped negative and passed the skew and the cap.
+	for _, claim := range []string{"iat", "exp", "nbf"} {
+		if raw, present := claims[claim]; present {
+			if _, ok := asUnix(raw); !ok {
+				return Workload{}, ErrBadNumericDate
+			}
+		}
+	}
 	sub, _ := claims["sub"].(string)
 	iat, iatOK := asUnix(claims["iat"])
 	exp, expOK := asUnix(claims["exp"])
 	if sub == "" || !iatOK || !expOK {
 		return Workload{}, ErrMissingClaims
 	}
-	if time.Unix(iat, 0).After(now.Add(MaxSkew)) {
+	latest := now.Unix() + int64(MaxSkew/time.Second)
+	if iat > latest {
 		return Workload{}, ErrIatInFuture
+	}
+	// nbf is optional (a kubelet's token carries one equal to its iat), held to
+	// the same skew; one that cannot be read was refused above.
+	if nbf, ok := asUnix(claims["nbf"]); ok && nbf > latest {
+		return Workload{}, ErrNotYetValid
 	}
 	if now.Unix() >= exp {
 		return Workload{}, ErrExpired
@@ -592,9 +610,5 @@ func peekIssuer(token string) (string, error) {
 }
 
 func asUnix(v any) (int64, bool) {
-	f, ok := v.(float64)
-	if !ok {
-		return 0, false
-	}
-	return int64(f), true
+	return numericdate.Read(v)
 }

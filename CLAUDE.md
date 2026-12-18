@@ -97,8 +97,15 @@ acting against anyone else.
    before its moment, never after, so an operator who revokes in order to
    re-issue does not have to wait out a lifetime. At-or-before rather than
    strictly before, because the second a revocation happens in is the second an
-   incident happens in. *(test: `TestAReissueAfterARevocationWorks`,
-   `TestATokenMintedInTheSameSecondIsCaught`)*
+   incident happens in. For a token from ANOTHER issuer the moment it is
+   judged by is its `iat` less the 60 seconds of skew this service accepts
+   (invariant 14), so such a token minted within 60 seconds after a subject
+   revocation is refused too, and a re-issue through that issuer works from
+   the 61st second; this service's own tokens work from the next second as
+   before. *(test: `TestAReissueAfterARevocationWorks`,
+   `TestATokenMintedInTheSameSecondIsCaught`,
+   `TestAForeignTokenIssuedWithinTheSkewAfterARevocationIsRefused`,
+   `TestAnOwnTokenIssuedAfterARevocationIsExchangedAtOnce`)*
 
 8. **A missing or malformed configuration aborts the process.** A service that
    came up trusting nothing would issue nothing and look healthy; one that came
@@ -273,10 +280,65 @@ not a convenience.
     `jti` or `iat` is asked about with the empty id and the epoch, which is
     fail closed against subject entries. Invariant 7 is unchanged: a fresh
     delegation issued after the revocation moment is not covered.
+
+    **A token from another issuer is asked about as of `min(iat, now)` less
+    the skew; one of this service's own as of `min(iat, now)`.**
+    `@decided 2026-12-18`: for a token whose issuer is not this service, the
+    list and the pending removals are asked with `min(iat, now) - 60 s`,
+    the same 60 seconds as the bound on a future date, failing closed; this
+    service's own tokens (its issuer, its clock) take no offset; and the
+    accepted cost is that a foreign token re-issued within 60 seconds after a
+    subject revocation is refused until that minute has passed.
+    `@claude 2026-12-18`, the reasoning and the details: an identity provider
+    whose clock runs ahead mints `iat` in the future, so the moment it really
+    minted a token can be up to the accepted skew before the `iat` it wrote.
+    Asked with the `iat`, or with `min(iat, now)` alone, a token minted
+    shortly before a revocation by such a provider escaped it from the second
+    after the revocation on, and so did the delegation exchanged from it,
+    silently. `api.askedIssuedAt` is the one place the exchange computes it,
+    for the subject and the actor token; Cross App Access takes `xaa.MaxSkew`
+    off its assertion's `iat` the same way (every assertion there is
+    foreign). An input whose `iat` or `nbf` sits more than 60 seconds ahead of
+    this clock (`InputMaxSkew`, the bound of `internal/agents.MaxSkew` and
+    `internal/xaa.MaxSkew`), or is present and cannot be read as a
+    NumericDate, is refused with `invalid_grant`, reason
+    `subject_not_yet_valid` or `actor_not_yet_valid` through `refuse`
+    (invariants 5 and 11); one exactly 60 seconds ahead is not. Every grant
+    reads a NumericDate through `internal/numericdate`, which takes only a
+    finite number of seconds from 1970 to the end of year 9999 and compares
+    whole seconds, because a huge value once wrapped negative on the way
+    through `time.Unix` and passed the bound. Cross App Access and the agent
+    grant's workload assertion hold `nbf` to the same rule
+    (`assertion_not_yet_valid`, `ErrNotYetValid`) and refuse an unreadable
+    date apart from a future one (`assertion_bad_numeric_date`,
+    `ErrBadNumericDate`).
     *(tests: `TestARevokedTokenIsNotLaunderedByExchange`,
     `TestRevokingAnAgentInsideTheChainStopsTheHandOffButNotAReissue`,
-    `TestRevokedAnyMatchesAPartyAtAnyPosition`; mutants: the lookup dropped, and
-    the list asked about the root alone, each caught. Scenarios:
+    `TestRevokedAnyMatchesAPartyAtAnyPosition`,
+    `TestATokenDatedAheadOfThisClockIsStillCoveredByARevocation`,
+    `TestAnInputTokenFromTheFutureIsRefused`, `TestAnInputNotYetValidIsRefused`,
+    `TestAnInputDatedUpToTheSkewAheadIsStillExchanged`,
+    `TestAForeignTokenIssuedWithinTheSkewAfterARevocationIsRefused`,
+    `TestAnOwnTokenIssuedAfterARevocationIsExchangedAtOnce`,
+    `TestAPendingRemovalIsAskedAboutWithTheClampedIat`,
+    `TestAnInputIsJudgedAtTheExchangesOneReadingOfTheClock`,
+    `TestAnIdJagDatedAheadOfThisClockIsStillCoveredByARevocation`,
+    `TestAForeignIdJagIssuedWithinTheSkewAfterARevocationIsRefused`,
+    `TestAnIdJagNotYetValidIsRefused` (`internal/api`),
+    `TestAWorkloadTokenNotYetValidIsRefused` (`internal/agents`),
+    `TestOnlyADateInRangeIsRead` (`internal/numericdate`); the clock tests
+    red first, the clamp alone against 6c6be03 and the moving clock, the
+    hostile dates and the pending path against 9e5a8e7, which held only for
+    the second of the revocation. Mutants: the lookup dropped, and the list
+    asked about the root alone, each caught; the clock rule's twenty-seven in
+    `scripts/clock-mutants.sh`, C1 to C27 (the clamp and the skew dropped,
+    halved, or applied to this service's own tokens, the bound dropped, made
+    inclusive and made zero, `iat` or `nbf` not read and an unreadable date
+    accepted, the reader taking any number, `verifyInput` reading the clock
+    again, the pending removals asked with another `iat`, each refusal logged
+    under another reason, and the same for Cross App Access and the workload
+    assertion), each planted alone and required to fail its named test on an
+    assertion, run by CI on every pull request. Scenarios:
     `features/delegation.feature`)*
 
 15. **Scope follows the token.** An exchange that asks for no `scope` issues a
