@@ -243,6 +243,10 @@ VOUCHRYX_TTL_SECONDS      default 300, capped at 3600
 VOUCHRYX_EVENTS_PATH      agent-event NDJSON; unset means nothing is recorded
 VOUCHRYX_REVOCATIONS_PATH revocations kept on disk across a restart; unset,
                           a restart forgets them
+VOUCHRYX_AUDIT_PATH       the audit journal: every revoke, ban, lift and agent
+                          removal, one NDJSON line synced before it is answered,
+                          never compacted, never served, mode 600; unset, those
+                          actions keep only a log line (CLAUDE.md invariant 39)
 VOUCHRYX_REVOKE_KEYS      comma-separated keys for /v1/revoke and its lift; unset,
                           both refuse every call. A bare key may do everything;
                           `key|rights|prefix` only the rights named (revoke, ban,
@@ -760,6 +764,24 @@ pick one. An agent's own credential is `delegation_issued` with
 the three types means "a ban ended"; its record is the store line and the log
 line, both written every time.
 
+An event is filed only under an agent (SPEC 6.1), so a revocation by `jti` and
+a ban or revocation of a person write no event either. The record of every
+operator action is the audit journal (`VOUCHRYX_AUDIT_PATH`, CLAUDE.md
+invariant 39), a file of this service's own, one line per action:
+
+```json
+{"schema":"vouchryx/audit/v1","ts":"2026-12-18T10:00:00Z","action":"ban","outcome":"applied","subject":"user://acme/bob","actor":"user://acme/alice","reason":"left the company","key":"key:3f9a0c11d2e4","issued_before":1797588000,"expires":1797591600,"durable":true}
+```
+
+`action` is `revoke`, `ban`, `lift` or `agent_removed`; `outcome` is `applied`
+or `refused`, with `refusal` naming why. `key` is the revoke key's fingerprint,
+never the key, and is empty for a removal, whose `actor` names the
+configuration. A request that held no valid key is not recorded. The line is
+written in the same step as the change to the list and the store, after both,
+and synced before the answer. A revocation the journal cannot take stays in
+force and answers 503 (`audit_not_durable` in the log); a lift is refused while
+the journal is broken, because it gives an authority back.
+
 ## Testing
 
 519 tests. Tier T3: these are authorization decisions where a wrong answer is
@@ -832,6 +854,23 @@ removed lock file not noticed or not said, and the signer built before the
 store is this process's own. The lock
 against a second built binary and its release by SIGKILL are held by
 `internal/manifest`.
+
+**The audit journal (invariant 39) is held by 35 named mutants, each killed by
+the test named beside it in `scripts/audit-mutants.sh`**, which CI runs on
+every pull request the same way: a revocation, a lift, a refusal (each route)
+or a removal not recorded, a store-refused revocation recorded as durable and a
+lift on a working store recorded as not, a lift made while the journal is
+broken, a revocation or a lift whose record failed answered 200, a removal's or
+a retry's refused record not reported or not logged, a record naming no key or
+stamped at the wall clock, a failed write or sync not breaking the journal and
+a broken or closed one taking the next write, a journal others can reach or a
+path that is not a regular file opened, a new journal created readable by
+others, the lock skipped, a torn last line kept or cut one byte short or
+searched for in the first window only, the journal never handed to the server,
+an unset journal not said, one that cannot be opened letting the service
+start, and a journal path on another file this service owns, beside the store,
+with spaces or naming a directory accepted. A record that survives a SIGKILL
+and the next start is held by `internal/manifest`.
 
 **The removal of an agent (invariant 35) is held by 54 named mutants, each
 killed by the test named beside it in `scripts/quarantine-mutants.sh`**, which
@@ -961,6 +1000,8 @@ staticcheck ./...
 ./scripts/agents-have-one-reading.sh
 ./scripts/quarantine-mutants.sh
 ./scripts/store-mutants.sh
+./scripts/audit-mutants.sh
+./scripts/every-list-change-is-audited.sh
 ./scripts/gates-have-teeth.sh    # needs a clean tree
 ```
 
@@ -1185,6 +1226,20 @@ How this version works, and where each claim was run.
   grows a `typ` parameter.
 - **A ban without `VOUCHRYX_REVOCATIONS_PATH` is forgotten by a restart**, like
   every revocation there; the answer says so (`"durable": false`).
+- **Without `VOUCHRYX_AUDIT_PATH` an operator's action keeps only a log line.**
+  A revocation by `jti`, a ban or revocation of a person and every lift write
+  no event (an event is filed only under an agent), and the store forgets what
+  has expired; the startup log says so. With it, the journal grows by one line
+  per action and is never compacted or rotated by this service: rotating it is
+  the operator's, by moving it aside while the service is stopped (it holds a
+  lock on the file and refuses to start on a journal another process holds).
+  Once a write to it fails the journal takes no more lines until a restart: from
+  then on revocations still work and answer 503, and lifts are refused. A
+  refused request's line is best effort, and the line of the first write that
+  fails is lost even when that write is a lift, which is then in force; the log
+  says so. The journal holds who revoked whom and why, so it is mode 600 and
+  never served; the store and the event stream hold some of the same, as
+  before.
 - **A removal from the agents file is remembered only with a store.** Without
   `VOUCHRYX_REVOCATIONS_PATH` there is no enrolled record, so an agent taken out
   of the file while the service was down gets no revocation at the start, and a

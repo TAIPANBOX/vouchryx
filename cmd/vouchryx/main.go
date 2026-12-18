@@ -48,6 +48,7 @@ import (
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
 	"github.com/TAIPANBOX/agent-stack-go/v2/event"
 	"github.com/TAIPANBOX/vouchryx/internal/api"
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 	"github.com/TAIPANBOX/vouchryx/internal/xaa"
@@ -132,6 +133,16 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		// the interface field would make `s.Store != nil` true and the first
 		// revocation would panic.
 		srv.Store = st
+		// The audit journal opens once the store is this process's own and
+		// before the reconcile below, whose revocations it records
+		// (invariant 39).
+		j, ok := openAudit(cfg, srv, stderr)
+		if !ok {
+			return 2
+		}
+		if j != nil {
+			defer func() { _ = j.Close() }()
+		}
 		// The enrolled record beside the store (invariant 35): an agent taken
 		// out of the configuration while this was down is revoked before the
 		// first request is answered.
@@ -146,6 +157,13 @@ func run(stderr io.Writer, serve func(*http.Server) error) int {
 		log.Printf("vouchryx: VOUCHRYX_REVOCATIONS_PATH is unset, so a restart forgets every revocation " +
 			"and a revoked token that has not expired works again, and an agent removed while this is down " +
 			"keeps the tokens it holds")
+		j, ok := openAudit(cfg, srv, stderr)
+		if !ok {
+			return 2
+		}
+		if j != nil {
+			defer func() { _ = j.Close() }()
+		}
 	}
 
 	// The signer is built only once the store is this process's own
@@ -397,6 +415,34 @@ func logRemovals(r api.AgentsReload) {
 		log.Printf("vouchryx: the enrolled record could not be written, so a restart would not see this pass's "+
 			"removals; written again on the next pass: %v", r.RecordErr)
 	}
+	if r.AuditErr != nil {
+		log.Printf("vouchryx: %s: a removal is in force and NOT in %s, which takes no more writes until a restart: %v",
+			r.Source, audit.Var, r.AuditErr)
+	}
+}
+
+// openAudit opens the audit journal (invariant 39) and hands it to srv, or
+// says at startup that there is none. A journal that cannot be opened refuses
+// the start (invariant 8): an operator who set the path was promised a record.
+func openAudit(cfg config.Config, srv *api.Server, stderr io.Writer) (*audit.Journal, bool) {
+	if cfg.AuditPath == "" {
+		log.Printf("vouchryx: %s is unset, so an operator's revoke, ban or lift and an agent's removal "+
+			"have no durable record: the log line is all that is kept of who did it and why", audit.Var)
+		return nil, true
+	}
+	j, got, err := audit.Open(cfg.AuditPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "vouchryx: refusing to start: %v\n", err)
+		return nil, false
+	}
+	if got.TornTail {
+		log.Printf("vouchryx: cut a half-written last line off %s; no caller was told it was kept", cfg.AuditPath)
+	}
+	log.Printf("vouchryx: every revoke, ban, lift and agent removal is appended to %s and synced before it is "+
+		"answered; the journal is never compacted and never served", cfg.AuditPath)
+	// Assigned only here, where j is known non-nil, for the reason srv.Store is.
+	srv.Audit = j
+	return j, true
 }
 
 // bindWarning says something when this binds somewhere the whole network can

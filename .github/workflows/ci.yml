@@ -71,6 +71,8 @@ jobs:
         run: ./scripts/every-issuance-checks-the-ban.sh
       - name: every route a revoke key opens asks its scope
         run: ./scripts/every-revoke-asks-its-scope.sh
+      - name: every change to the revocation list is recorded in the audit journal
+        run: ./scripts/every-list-change-is-audited.sh
       - name: every subject exchange asks the unbound marker first
         run: ./scripts/every-subject-exchange-asks-the-marker.sh
       - name: every token is signed through internal/signer
@@ -124,6 +126,19 @@ jobs:
           check-latest: false
       - name: every named mutant is killed by its named test
         run: ./scripts/store-mutants.sh
+
+  # The audit journal's named mutants (invariant 39), the same way
+  # (scripts/audit-mutants.sh).
+  audit-mutants:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          check-latest: false
+      - name: every named mutant is killed by its named test
+        run: ./scripts/audit-mutants.sh
 
   security:
     runs-on: ubuntu-24.04
