@@ -3,6 +3,7 @@ package api
 import (
 	"sync"
 
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 )
 
@@ -65,35 +66,40 @@ type StoreCompaction struct {
 	RecordErr error
 }
 
-// recordRevocation puts e on the list and then on the store, as one step
-// against a compaction. listErr is the list's refusal, after which nothing
-// was written; storeErr is the store's, after which e is in force here and not
-// on disk (invariant 17).
-func (s *Server) recordRevocation(e revoke.Entry) (listErr, storeErr error) {
+// recordRevocation puts e on the list, then on the store, then a's line in the
+// audit journal, as one step against a compaction. listErr is the list's
+// refusal, after which nothing was written; storeErr is the store's, after
+// which e is in force here and not on disk (invariant 17); auditErr is the
+// journal's, after which e is in force and the record of it is not kept
+// (invariant 39).
+func (s *Server) recordRevocation(e revoke.Entry, a audit.Record) (listErr, storeErr, auditErr error) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	if err := s.Revs.Add(e); err != nil {
-		return err, nil
+		return err, nil, nil
 	}
 	if s.Store != nil {
 		storeErr = s.Store.Append(e)
 	}
-	return nil, storeErr
+	a.Outcome, a.Durable = audit.Applied, s.Store != nil && storeErr == nil
+	return nil, storeErr, s.appendAudit(a)
 }
 
-// recordLift writes a lift to the store and then ends the ban in memory, as
-// one step against a compaction. A lift the store refuses lifts nothing
-// (invariant 25).
-func (s *Server) recordLift(e revoke.Entry) error {
+// recordLift writes a lift to the store, ends the ban in memory and records
+// it in the audit journal, as one step against a compaction. A lift the store
+// refuses lifts nothing (invariant 25) and is recorded by the caller as
+// refused; a lift the journal refuses is in force, and auditErr says so.
+func (s *Server) recordLift(e revoke.Entry, a audit.Record) (storeErr, auditErr error) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	if s.Store != nil {
 		if err := s.Store.Append(e); err != nil {
-			return err
+			return err, nil
 		}
 	}
 	s.Revs.Lift(e.Subject)
-	return nil
+	a.Outcome, a.Durable = audit.Applied, s.Store != nil
+	return nil, s.appendAudit(a)
 }
 
 // CompactStore compacts the revocation store when it is due (revoke.Store.Due),

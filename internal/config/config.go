@@ -108,6 +108,11 @@ type Config struct {
 	// would stop every existing bring-up; unset, the service says at startup
 	// that a restart forgets.
 	RevocationsPath string
+	// AuditPath is the audit journal (VOUCHRYX_AUDIT_PATH, invariant 39):
+	// every revoke, ban, lift and agent removal, appended and synced before it
+	// is answered. OPTIONAL like RevocationsPath; unset, the service says at
+	// startup that those actions have no durable record.
+	AuditPath string
 	// XAAClients is the parsed VOUCHRYX_CLIENTS table for the Cross App
 	// Access jwt-bearer grant. OPTIONAL: nil (VOUCHRYX_CLIENTS unset) is what
 	// makes that grant answer unauthorized_client to every call, fail closed
@@ -237,6 +242,11 @@ func FromEnv() (Config, error) {
 		TTL:             DefaultTTL,
 		RevocationsPath: os.Getenv("VOUCHRYX_REVOCATIONS_PATH"),
 	}
+	auditPath, err := readAuditPath()
+	if err != nil {
+		return c, err
+	}
+	c.AuditPath = auditPath
 	keys, err := revokeKeys(os.Getenv("VOUCHRYX_REVOKE_KEYS"))
 	if err != nil {
 		return c, fmt.Errorf("VOUCHRYX_REVOKE_KEYS: %w", err)

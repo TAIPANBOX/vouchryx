@@ -37,6 +37,7 @@
           "VOUCHRYX_EVENTS_PATH": { "required": false },
           "VOUCHRYX_REVOKE_KEYS": { "required": false },
           "VOUCHRYX_REVOCATIONS_PATH": { "required": false },
+          "VOUCHRYX_AUDIT_PATH": { "required": false },
           "VOUCHRYX_CLIENTS": { "required": false },
           "VOUCHRYX_RESOURCES": { "required": false },
           "VOUCHRYX_XAA_REQUIRE_DPOP": { "required": false },

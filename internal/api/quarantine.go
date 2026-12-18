@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 )
@@ -42,6 +43,9 @@ type AgentsReload struct {
 	// RecordErr is why the enrolled record (EnrolledPath) could not be written;
 	// it is written again on the next pass.
 	RecordErr error
+	// AuditErr is why a removal's line could not be written to the audit
+	// journal (invariant 39). The removal is in force either way.
+	AuditErr error
 }
 
 // noteworthy is true when the pass did something the log must say.
@@ -132,6 +136,9 @@ func mergeStore(out *AgentsReload, later AgentsReload) {
 	}
 	if !later.Durable {
 		out.Durable = false
+	}
+	if later.AuditErr != nil && out.AuditErr == nil {
+		out.AuditErr = later.AuditErr
 	}
 }
 
@@ -243,8 +250,9 @@ func (s *Server) recordStale() bool {
 }
 
 // revokeRemoved writes one removal's revocation as of the moment at which the
-// agent was removed: the list, then the store, then the record. It returns the
-// list's refusal, the one failure that leaves the agent's tokens working.
+// agent was removed: the list, then the store, then the audit journal
+// (invariant 39), then the record. It returns the list's refusal, the one
+// failure that leaves the agent's tokens working.
 func (s *Server) revokeRemoved(id string, at time.Time, out *AgentsReload) error {
 	// The list, the store and the record of a store-refused removal are one
 	// step against a compaction (internal/api/store.go): a compaction between
@@ -279,6 +287,12 @@ func (s *Server) revokeRemoved(id string, at time.Time, out *AgentsReload) error
 			keepLater(&s.removals.undurable, id, at)
 			s.removals.mu.Unlock()
 		}
+	}
+	if err := s.appendAudit(audit.Record{
+		Action: audit.ActionAgentRemoved, Outcome: audit.Applied, Subject: id, Actor: e.Actor,
+		Reason: e.Reason, IssuedBefore: e.IssuedBefore, Expires: e.Expires, Durable: durable,
+	}); err != nil && out.AuditErr == nil {
+		out.AuditErr = err
 	}
 	s.emit("delegation_revoked", id, nil, map[string]any{
 		"jti":        "",

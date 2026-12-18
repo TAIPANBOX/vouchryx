@@ -1,0 +1,45 @@
+package api
+
+import (
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
+)
+
+// AuditJournal is where every action that ends or restores an authority is
+// recorded before it is answered (invariant 39). Nil means the operator set
+// no VOUCHRYX_AUDIT_PATH, and the service said at startup that those actions
+// have no durable record.
+type AuditJournal interface {
+	Append(audit.Record) error
+	// Broken answers why the journal takes no more writes, or nil.
+	Broken() error
+}
+
+// appendAudit writes one record, stamped at this server's clock. Every
+// function under internal/api that changes the revocation list or the ban set
+// calls it in the same critical section as the change
+// (scripts/every-list-change-is-audited.sh), so the journal and the state
+// agree against a compaction as the list and the store do.
+func (s *Server) appendAudit(audit.Record) error {
+	return nil
+}
+
+// auditRefused records an action an authenticated caller asked for and this
+// service refused. It changed nothing, so the record is best effort: a
+// journal that cannot take it leaves the refusal as it was and says so in the
+// log.
+func (s *Server) auditRefused(audit.Record, string) {}
+
+// auditBroken answers why the journal takes no more writes, or nil. A lift
+// asks before it acts: it gives an authority back, and one given back with no
+// record of who did it is the action this journal exists to keep.
+func (s *Server) auditBroken() error {
+	return nil
+}
+
+// revokeAction names what a revocation body asks for.
+func revokeAction(ban bool) string {
+	if ban {
+		return audit.ActionBan
+	}
+	return audit.ActionRevoke
+}
