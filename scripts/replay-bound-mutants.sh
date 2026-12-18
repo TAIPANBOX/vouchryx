@@ -68,6 +68,27 @@ M = [
  ("R15", "Cross App Access logs an IdP's bound under no reason of its own", "internal/api/xaa.go",
   "return \"assertion_replay_issuer_full\"", "return \"bad_assertion\"",
   API, ["TestAnIdpAtItsOwnBoundIsRefusedAndSaysSo", "TestEachAssertionRefusalReachesTheLogUnderItsOwnReason"]),
+ ("R16", "a prune keeps the LATEST remaining expiry as the next scan", R,
+  "if first == 0 || e < first {", "if first == 0 || e > first {",
+  X, ["TestAPruneKeepsTheEarliestRemainingExpiry"]),
+ ("R17", "the cache is not locked", R,
+  "\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\tnowUnix := now.Unix()\n", "\tnowUnix := now.Unix()\n",
+  X, ["TestManyCallersAtOnceLeaveTheCountsTrue"]),
+ ("R18", "the issuer's bound is applied to the whole cache (seen through the peer door)", R,
+  "if c.held[iss] >= c.perIssuer {", "if len(c.seen) >= c.perIssuer {",
+  API, ["TestANoisyPeerDoesNotRefuseAnotherPeer"]),
+ ("R19", "an assertion's jti is not held to the rule", "internal/xaa/idjag.go",
+  "\tif !usableJTI(jti) {", "\tif false && !usableJTI(jti) {",
+  X, ["TestAnIdJagWithAnUnusableJTIIsRefused"]),
+ ("R20", "a jti may be one byte over the length bound", "internal/xaa/idjag.go",
+  "len(jti) > MaxJTILength", "len(jti) > MaxJTILength+1",
+  X, ["TestAnIdJagWithAnUnusableJTIIsRefused"]),
+ ("R21", "a jti may carry a space or a control character", "internal/xaa/idjag.go",
+  "jti[i] < 0x21 || jti[i] > 0x7e", "jti[i] < 0x00 || jti[i] > 0x7e",
+  X, ["TestAnIdJagWithAnUnusableJTIIsRefused"]),
+ ("R22", "an unusable jti is logged under no reason of its own", "internal/api/xaa.go",
+  "return \"assertion_bad_jti\"", "return \"bad_assertion\"",
+  API, ["TestEachAssertionRefusalReachesTheLogUnderItsOwnReason"]),
 ]
 
 only = set(sys.argv[1:]) or set(os.environ.get("REPLAY_MUTANTS", "").split())
@@ -77,7 +98,7 @@ if only - {m[0] for m in M}:
 
 def run(pkg, tests):
     pattern = "^(" + "|".join(tests) + ")$"
-    p = subprocess.run(["go", "test", "-count=1", "-run", pattern, "./" + pkg + "/"],
+    p = subprocess.run(["go", "test", "-race", "-count=1", "-v", "-run", pattern, "./" + pkg + "/"],
                        capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 
@@ -88,7 +109,7 @@ def failed(out):
 bad = []
 for pkg in sorted({m[5] for m in chosen}):
     tests = sorted({t for m in chosen if m[5] == pkg for t in m[6]})
-    p = subprocess.run(["go", "test", "-count=1", "-v", "-run", "^(" + "|".join(tests) + ")$", "./" + pkg + "/"],
+    p = subprocess.run(["go", "test", "-race", "-count=1", "-v", "-run", "^(" + "|".join(tests) + ")$", "./" + pkg + "/"],
                        capture_output=True, text=True)
     passed = {l.split()[2] for l in p.stdout.splitlines() if l.startswith("--- PASS: ")}
     for t in tests:
@@ -114,6 +135,11 @@ for mid, what, path, old, new, pkg, tests in chosen:
         with open(path, "w") as f:
             f.write(src)
     caught = [t for t in failed(out) if t in tests]
+    # Go kills the process with a fatal error, not a failed test, when two
+    # goroutines write one map at once: that is the lock's absence being caught
+    # by the test that was running, so it counts as that test failing.
+    if not caught and "fatal error: concurrent map" in out:
+        caught = [t for t in tests if "=== RUN   " + t in out]
     if "build failed" in out or "[setup failed]" in out:
         verdict = "BUILD"
     elif "panic:" in out and not caught:

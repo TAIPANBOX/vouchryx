@@ -231,6 +231,8 @@ func xaaReasonFor(err error) string {
 		return "assertion_too_long_lived"
 	case errors.Is(err, xaa.ErrReplayed):
 		return "assertion_replayed"
+	case errors.Is(err, xaa.ErrBadJTI):
+		return "assertion_bad_jti"
 	case errors.Is(err, xaa.ErrReplayIssuerFull):
 		return "assertion_replay_issuer_full"
 	case errors.Is(err, xaa.ErrReplayCacheFull):

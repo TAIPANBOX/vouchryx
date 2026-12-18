@@ -1132,11 +1132,16 @@ not a convenience.
     and the cache scans for expired entries only when the earliest has
     expired. The bounds are constants, like `revoke.MaxEntries`, not settings;
     the Cross App Access cache is the same type with the same bounds per
-    identity provider (invariant 18).
-    *(mutants: `scripts/replay-bound-mutants.sh`, R1 to R15 for the
+    identity provider (invariant 18), and an assertion's jti is held to the
+    peer's rule there too (1 to 256 printable ASCII, `ErrBadJTI`,
+    `assertion_bad_jti`), so a full cache is bounded in bytes (about 15 MB of
+    keys) as well as in entries. The per-issuer share is per ISSUER, not per
+    agent or client: one agent of a peer can fill its peer's share and refuse
+    its siblings.
+    *(mutants: `scripts/replay-bound-mutants.sh`, R1 to R22 for the
     per-issuer bound, each planted alone and required to fail the test named
     beside it on an assertion, run by CI on every pull request, with three
-    teeth cases in `gates-have-teeth.sh`)
+    teeth cases in `gates-have-teeth.sh`)*
     *(gate: `scripts/agents-have-one-reading.sh` rule 4, every function under
     internal/api that verifies a workload assertion maps it with
     `.ForWorkload(<v>.Issuer, <v>.Subject)` and `ForWorkload` reads `byID` only
@@ -1172,6 +1177,9 @@ not a convenience.
     `TestAnIssuerWithNothingLeftIsForgotten`,
     `TestAnEntryIsGoneAtTheSecondItExpires`,
     `TestAnEarlierExpiryRememberedLaterIsStillPruned`,
+    `TestAPruneKeepsTheEarliestRemainingExpiry`,
+    `TestManyCallersAtOnceLeaveTheCountsTrue`,
+    `TestAnIdJagWithAnUnusableJTIIsRefused`,
     `TestTheDefaultBoundsLeaveRoomForSeveralIssuers` (`internal/xaa`);
     `TestAPeerSitesAgentIsIssuedACloudTokenByTheRealBinary`
     (`internal/manifest`, two built binaries as two sites, red with the cache

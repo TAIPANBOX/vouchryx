@@ -7,15 +7,19 @@ import (
 	"time"
 )
 
-// MaxReplayEntries bounds the jti replay cache, the same number and the same
-// reason internal/revoke.MaxEntries bounds the revocation list: an assertion
-// an attacker can mint in a loop must not be an unbounded way to grow this
-// process's memory. At the cap, an assertion capped at one hour of lifetime
-// means over two distinct jtis per second, sustained for a full hour, before
-// a legitimate caller could be crowded out.
+// MaxReplayEntries bounds the whole jti replay cache: an assertion an
+// attacker can mint in a loop must not be an unbounded way to grow this
+// process's memory, the reason internal/revoke.MaxEntries (10,000, a separate
+// list) bounds the revocation list. 50,000 is five issuers at their own share.
+// With a jti held to 256 bytes (MaxJTILength here, 256 for a peer) a full
+// cache is about 15 MB for the keys alone.
 const MaxReplayEntries = 50_000
 
-// MaxReplayEntriesPerIssuer bounds what ONE issuer may hold in the cache.
+// MaxReplayEntriesPerIssuer bounds what ONE issuer may hold, so a noisy issuer
+// refuses only itself. 10,000 was the whole cache before the share existed, so
+// one issuer keeps all the room it had: for a peer's five-minute tokens that is
+// about thirty a second sustained, for an assertion's one-hour lifetime about
+// 2.8 a second. Past that the issuer is refused until its entries expire.
 const MaxReplayEntriesPerIssuer = 10_000
 
 // ErrReplayIssuerFull means this issuer alone is at its own bound.
