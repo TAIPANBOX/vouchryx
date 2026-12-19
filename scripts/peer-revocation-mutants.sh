@@ -79,7 +79,7 @@ M = [
   PL, ["TestASubjectEntryIsHandedOnOnce"]),
  ("P13", "a token entry is handed on to be mirrored", PLF,
   "if e.Subject == \"\" || e.Expires <= now.Unix() {", "if e.Expires <= now.Unix() {",
-  PL, ["TestASubjectEntryIsHandedOnOnce"]),
+  PL, ["TestASubjectEntryIsHandedOnOnce", "TestATokensEntryNamingItsSubjectIsNotHandedOnAsTheSubjects"]),
  ("P14", "a hit on one name but the first is not a hit", PLF,
   "if a.Basis == delegation.BasisListed {", "if i == 0 && a.Basis == delegation.BasisListed {",
   PL, ["TestEveryNameTheCredentialGivesIsAsked"]),

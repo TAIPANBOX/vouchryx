@@ -350,9 +350,10 @@ func TestATokensEntryNamingItsSubjectIsNotHandedOnAsTheSubjects(t *testing.T) {
 	exp := s.now.Add(time.Hour).Unix()
 	s.write(t, sign(t, s.k, s.now.Unix(),
 		entry{"jti": "tok-1", "subject": edge, "expires": exp},
-		entry{"jti": "tok-2", "subject": "agent://forge.example/agents/other", "issued_before": s.now.Unix(), "expires": exp}))
+		entry{"jti": "tok-2", "subject": "agent://forge.example/agents/other", "issued_before": s.now.Unix(), "expires": exp},
+		entry{"jti": "tok-3", "issued_before": s.now.Unix(), "expires": exp}))
 	r := s.read()
-	if r.Err != nil || r.Entries != 2 {
+	if r.Err != nil || r.Entries != 3 {
 		t.Fatalf("control: the list was not read: %+v", r)
 	}
 	if len(r.New) != 1 || r.New[0].Subject != "agent://forge.example/agents/other" {
