@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -74,6 +76,47 @@ func TestTheAuditPathIsNeverTheSigningKey(t *testing.T) {
 	withEnv(t, env, func() {
 		if _, err := FromEnv(); err != nil {
 			t.Fatalf("control: a journal beside the other files was refused: %v", err)
+		}
+	})
+}
+
+// The comparison is of paths as the filesystem reads them: the store reached
+// through a symlinked directory, or by a relative path, is the store.
+func TestAnAuditPathThatIsTheStoreUnderAnotherSpellingRefusesToStart(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(real, "revocations.ndjson")
+	t.Chdir(real)
+	for name, audit := range map[string]string{
+		"through a symlinked directory": filepath.Join(link, "revocations.ndjson"),
+		"as a relative path":            "revocations.ndjson",
+		"its lock, relative":            "revocations.ndjson.lock",
+	} {
+		env := baseXAAEnv(t)
+		env["VOUCHRYX_REVOCATIONS_PATH"] = store
+		env[AuditVar] = audit
+		withEnv(t, env, func() {
+			if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "VOUCHRYX_REVOCATIONS_PATH") {
+				t.Errorf("%s: a journal on the store was not refused: %v", name, err)
+			}
+		})
+	}
+	env := baseXAAEnv(t)
+	env["VOUCHRYX_REVOCATIONS_PATH"] = store
+	env[AuditVar] = filepath.Join(link, "audit.ndjson")
+	withEnv(t, env, func() {
+		if _, err := FromEnv(); err != nil {
+			t.Fatalf("control: a journal of its own through the same link was refused: %v", err)
+		}
+		if got := OwnedPaths()["VOUCHRYX_REVOCATIONS_PATH.lock"]; got != store+".lock" {
+			t.Fatalf("the owned paths name the store's lock as %q", got)
 		}
 	})
 }

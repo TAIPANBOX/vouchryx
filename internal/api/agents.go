@@ -403,31 +403,31 @@ func (s *Server) liftHandler(w http.ResponseWriter, r *http.Request) {
 		refused(http.StatusForbidden, "access_denied", why, map[string]any{"subject": body.Subject, "key": keyActor})
 		return
 	}
-	if _, banned := s.Revs.Banned([]string{body.Subject}); !banned {
+	got := s.recordLift(revoke.Entry{Subject: body.Subject, Actor: body.Actor, Reason: body.Reason, Lift: true}, rec)
+	switch {
+	case got.NotBanned:
 		refused(http.StatusBadRequest, "invalid_request", "subject_not_banned", map[string]any{"subject": body.Subject})
 		return
-	}
-	// A lift gives an authority back, so it is not made while the journal
-	// cannot record it (invariant 39). A revocation is made anyway, because
-	// ending an authority must never wait on its record.
-	if err := s.auditBroken(); err != nil {
+	case got.Journal != nil:
+		// A lift gives an authority back, so it is not made while the journal
+		// cannot record it (invariant 39). A revocation is made anyway, because
+		// ending an authority must never wait on its record.
 		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "audit_not_durable",
-			map[string]any{"detail": err.Error(), "subject": body.Subject})
+			map[string]any{"detail": got.Journal.Error(), "subject": body.Subject})
 		return
-	}
-	storeErr, auditErr := s.recordLift(revoke.Entry{Subject: body.Subject, Actor: body.Actor, Reason: body.Reason, Lift: true}, rec)
-	if storeErr != nil {
+	case got.Store != nil:
 		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "lift_not_durable",
-			map[string]any{"detail": storeErr.Error(), "subject": body.Subject})
+			map[string]any{"detail": got.Store.Error(), "subject": body.Subject})
 		return
-	}
-	if auditErr != nil {
+	case got.Audit != nil:
 		// The journal broke on this very write: the lift is on the store and in
 		// force, and the record of it is not kept. Said in the log and in the
-		// answer; every later lift is refused above until a restart.
-		log.Printf("vouchryx: the lift of subject=%q is in force and NOT in %s: %v", body.Subject, audit.Var, auditErr)
+		// answer, which says the lift was made, so a caller does not repeat it;
+		// every later lift is refused until a restart.
+		log.Printf("vouchryx: the lift of subject=%q is in force and NOT in %s: %v", body.Subject, audit.Var, got.Audit)
 		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "audit_not_durable",
-			map[string]any{"detail": auditErr.Error(), "subject": body.Subject})
+			map[string]any{"detail": got.Audit.Error(), "subject": body.Subject},
+			map[string]any{"lifted": true, "durable": s.Store != nil})
 		return
 	}
 	log.Printf("vouchryx: ban lifted: subject=%q actor=%q reason=%q lifted_by=%q durable=%v",

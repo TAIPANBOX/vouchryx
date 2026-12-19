@@ -3,6 +3,7 @@ package manifest_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -128,5 +129,110 @@ func TestEveryOperatorActionIsInTheJournalAfterAKill(t *testing.T) {
 	after, got := read()
 	if !bytes.HasPrefix(after, before) || len(got) != 4 || got[3].JTI != "tok-2" {
 		t.Fatalf("the second start did not keep the journal and append to it: %d lines", len(got))
+	}
+}
+
+// A journal removed or rotated away while the built binary runs is no record
+// anybody will find: the next action breaks the journal, a ban stays in force
+// and answers 503 saying so, a lift is refused, and nothing is written to the
+// file that was moved away.
+func TestAJournalRemovedWhileTheBinaryRunsRefusesTheNextLift(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts processes")
+	}
+	_, r := load(t)
+	bin := filepath.Join(t.TempDir(), "vouchryx")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/vouchryx")
+	build.Dir = r
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building: %v\n%s", err, out)
+	}
+	const key = "audit-test-key-0123456789abcdef"
+	full := workingEnvironment(t, r)
+	full["VOUCHRYX_REVOKE_KEYS"] = key
+	full["VOUCHRYX_REVOCATIONS_PATH"] = filepath.Join(t.TempDir(), "revocations.ndjson")
+	journal := filepath.Join(t.TempDir(), "audit.ndjson")
+	full["VOUCHRYX_AUDIT_PATH"] = journal
+	cmd := exec.Command(bin)
+	for k, v := range full {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	addr := full["VOUCHRYX_ADDR"]
+	if !waitFor(addr, 10*time.Second) {
+		t.Fatalf("the service never listened on %s", addr)
+	}
+	post := func(path, body string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequest("POST", "http://"+addr+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var b map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&b)
+		return resp.StatusCode, b
+	}
+	if code, _ := post("/v1/revoke", `{"jti":"tok-1","actor":"user://acme/alice","reason":"r"}`); code != http.StatusOK {
+		t.Fatalf("revoke before the rotation: %d", code)
+	}
+	if err := os.Rename(journal, journal+".1"); err != nil {
+		t.Fatal(err)
+	}
+	code, b := post("/v1/revoke", `{"subject":"user://acme/bob","ban":true,"actor":"user://acme/alice","reason":"left"}`)
+	if code != http.StatusServiceUnavailable || b["banned"] != true || b["revoked"] != true {
+		t.Fatalf("a ban after the journal was moved away answered %d %v", code, b)
+	}
+	if code, b := post("/v1/revoke/lift", `{"subject":"user://acme/bob","actor":"user://acme/alice","reason":"back"}`); code != http.StatusServiceUnavailable {
+		t.Fatalf("a lift after the journal was moved away answered %d %v", code, b)
+	}
+	if raw, _ := os.ReadFile(journal + ".1"); strings.Contains(string(raw), "bob") {
+		t.Fatalf("a line went to the file that was moved away: %s", raw)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("the service wrote a new journal at the path: %v", err)
+	}
+}
+
+// The journal named as the store through a symlinked directory refuses the
+// start, and leaves the store as it was.
+func TestAJournalThatIsTheStoreThroughALinkRefusesTheBinary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts processes")
+	}
+	_, r := load(t)
+	bin := filepath.Join(t.TempDir(), "vouchryx")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/vouchryx")
+	build.Dir = r
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building: %v\n%s", err, out)
+	}
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	full := workingEnvironment(t, r)
+	full["VOUCHRYX_REVOCATIONS_PATH"] = filepath.Join(real, "revocations.ndjson")
+	full["VOUCHRYX_AUDIT_PATH"] = filepath.Join(dir, "link", "revocations.ndjson")
+	cmd := exec.Command(bin)
+	for k, v := range full {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "VOUCHRYX_AUDIT_PATH") {
+		t.Fatalf("a journal on the store through a link: %v\n%s", err, out)
 	}
 }

@@ -197,6 +197,25 @@ func (l *List) Add(e Entry) error {
 			return nil
 		}
 	}
+	// The same revocation again, by the same actor for the same reason (a
+	// caller repeating one it was not told succeeded, a feed retrying): one
+	// entry covers both, so repeating it neither grows the list nor fills it.
+	// The entry kept covers every token either names until either's expiry.
+	for i, x := range l.entries {
+		if !sameRevocation(x, e) {
+			continue
+		}
+		if covers(x, e) {
+			return nil
+		}
+		if covers(e, x) {
+			l.entries[i] = e
+			if e.Ban {
+				l.recordBan(e)
+			}
+			return nil
+		}
+	}
 	if len(l.entries) >= MaxEntries {
 		return ErrListFull
 	}
@@ -205,6 +224,19 @@ func (l *List) Add(e Entry) error {
 		l.recordBan(e)
 	}
 	return nil
+}
+
+// sameRevocation answers whether a and b revoke the same thing for the same
+// recorded cause.
+func sameRevocation(a, b Entry) bool {
+	return a.JTI == b.JTI && a.Subject == b.Subject && a.Actor == b.Actor && a.Reason == b.Reason
+}
+
+// covers answers whether a revokes everything b does, for at least as long:
+// every token b's moment covers a's does too, until b's expiry or later, and a
+// is a ban wherever b is.
+func covers(a, b Entry) bool {
+	return a.IssuedBefore >= b.IssuedBefore && a.Expires >= b.Expires && (a.Ban || !b.Ban)
 }
 
 func (l *List) recordBan(e Entry) {

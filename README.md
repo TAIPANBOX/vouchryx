@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-766-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-796-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -123,12 +123,12 @@ switch, different axis, and the second is the one an incident needs.
 | | |
 |---|---|
 | `POST /v1/token` | RFC 8693 exchange (`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`). Input: `subject_token` and `actor_token`, plus a `DPoP` header. Output: a short-lived JWT with nested `act` and `cnf.jkt`. Since 2026-09-24, the same route also runs Cross App Access's jwt-bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion=<ID-JAG>`, `client_secret_basic`); see "Cross App Access" below. And `grant_type=client_credentials`: an agent's own five-minute credential, for an agent enrolled in `VOUCHRYX_AGENTS`, with a mandatory `DPoP` header; see "An agent's own credential" below. |
-| `POST /v1/revoke` | By `jti` for one token, or by `subject` for every token naming that agent anywhere in its chain: at this door since 2026-09-17, and at the enforcement points from agent-stack-go#61 and tokenfuse#298 on. `actor` and `reason` are required. A `jti` revocation ends one token, not the ones already exchanged from it. With `"ban": true` (a `subject` only) it is also a ban: nothing names that party again until the ban is lifted. A scoped key (`key|rights|prefix` in `VOUCHRYX_REVOKE_KEYS`) does only the rights it names, for subjects under its prefix, never by `jti`; anything else is 403 (invariant 30). With `VOUCHRYX_AUDIT_PATH` set every request a valid key makes with a readable body is a line of the audit journal, applied or refused; a revocation the journal cannot take stays in force and answers `503`. |
-| `POST /v1/revoke/lift` | Ends a ban. Same keys as `/v1/revoke`; `subject`, `actor` and `reason` required, and the subject must be banned. It never un-revokes: what the party held when it was banned stays revoked. With `VOUCHRYX_AUDIT_PATH` set it is a line of the audit journal before it is answered, and it is refused (`503`) while the journal takes no more lines. |
+| `POST /v1/revoke` | By `jti` for one token, or by `subject` for every token naming that agent anywhere in its chain: at this door since 2026-09-17, and at the enforcement points from agent-stack-go#61 and tokenfuse#298 on. `actor` and `reason` are required. A `jti` revocation ends one token, not the ones already exchanged from it. With `"ban": true` (a `subject` only) it is also a ban: nothing names that party again until the ban is lifted. A scoped key (`key|rights|prefix` in `VOUCHRYX_REVOKE_KEYS`) does only the rights it names, for subjects under its prefix, never by `jti`; anything else is 403 (invariant 30). With `VOUCHRYX_AUDIT_PATH` set every request a valid key makes with a readable body is a line of the audit journal, applied or refused; a revocation the journal cannot take stays in force and answers `503` with `"revoked": true` beside the error (and `"banned": true` for a ban), and the same revocation repeated by the same actor for the same reason is held once, so a retry neither grows the list nor fills it. |
+| `POST /v1/revoke/lift` | Ends a ban. Same keys as `/v1/revoke`; `subject`, `actor` and `reason` required, and the subject must be banned. It never un-revokes: what the party held when it was banned stays revoked. With `VOUCHRYX_AUDIT_PATH` set it is a line of the audit journal before it is answered, and it is refused (`503`) while the journal takes no more lines; a lift whose own line was the first to fail is in force and says `"lifted": true` beside its `503`. |
 | `GET /v1/revocations` | What enforcement points poll, with no credential. Carries `as_of`, so an empty list and an unreachable service are not the same answer. Each entry carries only what a verifier needs to refuse a token: `jti`, `subject`, `issued_before`, `expires`. It does **not** carry the `actor` or the `reason` of the revocation: those stay in the operator's record (the audit journal, the event stream and the `VOUCHRYX_REVOCATIONS_PATH` store), so the public list does not say who revoked a token or why. |
 | `GET /.well-known/jwks.json` | Public keys, so verification is offline. In file mode the file key first, then the keys `VOUCHRYX_SIGNING_KEYS_PUBLISHED` names, with `Cache-Control: public, max-age=60`. |
 | `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata: this service's own endpoints and grants. Names no trusted issuer and no configured client. |
-| `GET /healthz` | With no credential. `200` once the process is listening; in keyryx mode (`VOUCHRYX_SIGNER=keyryx`) `503` until a working key is certified, and while its statement does not verify against the pinned root (the reason is in the log), so it then reads as readiness (see Limits). |
+| `GET /healthz` | With no credential. `200` once the process is listening; in keyryx mode (`VOUCHRYX_SIGNER=keyryx`) `503` until a working key is certified, and while its statement does not verify against the pinned root (the reason is in the log), so it then reads as readiness (see Limits). While the audit journal takes no more lines it stays `200` and says `{"audit_journal":"not_durable"}`, because tokens are still issued. |
 
 There is deliberately **no introspection endpoint**. It would put this service
 on the request path of every enforcement point at once.
@@ -245,7 +245,8 @@ VOUCHRYX_REVOCATIONS_PATH revocations kept on disk across a restart; unset,
                           a restart forgets them
 VOUCHRYX_AUDIT_PATH       the audit journal: every revoke, ban, lift and agent
                           removal, one NDJSON line synced before it is answered,
-                          never compacted, never served, mode 600; unset, those
+                          never compacted, never served, mode 600 (660 is taken
+                          on a volume mounted with a group, and said); unset, those
                           actions keep only a log line (CLAUDE.md invariant 39)
 VOUCHRYX_REVOKE_KEYS      comma-separated keys for /v1/revoke and its lift; unset,
                           both refuse every call. A bare key may do everything;
@@ -761,8 +762,8 @@ per type here exactly as it is in tokenfuse's own crate, so no call site can
 pick one. An agent's own credential is `delegation_issued` with
 `grant: "client_credentials"`, filed under the agent; a ban is
 `delegation_revoked` with `ban: true`. A lift writes no event, because none of
-the three types means "a ban ended"; its record is the store line and the log
-line, both written every time.
+the three types means "a ban ended"; its record is the store line, the log
+line and, with `VOUCHRYX_AUDIT_PATH` set, the audit journal's line.
 
 An event is filed only under an agent (SPEC 6.1), so a revocation by `jti` and
 a ban or revocation of a person write no event either. The record of every
@@ -770,7 +771,7 @@ operator action is the audit journal (`VOUCHRYX_AUDIT_PATH`, CLAUDE.md
 invariant 39), a file of this service's own, one line per action:
 
 ```json
-{"schema":"vouchryx/audit/v1","ts":"2026-12-18T10:00:00Z","action":"ban","outcome":"applied","subject":"user://acme/bob","actor":"user://acme/alice","reason":"left the company","key":"key:3f9a0c11d2e4","issued_before":1797588000,"expires":1797591600,"durable":true}
+{"schema":"vouchryx/audit/v1","ts":"2026-12-18T10:00:00.123456789Z","action":"ban","outcome":"applied","subject":"user://acme/bob","actor":"user://acme/alice","reason":"left the company","key":"key:3f9a0c11d2e4","issued_before":1797588000,"expires":1797591600,"durable":true}
 ```
 
 `action` is `revoke`, `ban`, `lift` or `agent_removed`; `outcome` is `applied`
@@ -779,15 +780,18 @@ never the key, and is empty for a removal, whose `actor` names the
 configuration. A request that held no valid key is not recorded. The line is
 written in the same step as the change to the list and the store, after both,
 and synced before the answer. A revocation the journal cannot take stays in
-force and answers 503 (`audit_not_durable` in the log); a lift is refused while
-the journal is broken, because it gives an authority back.
+force and answers 503 (`audit_not_durable` in the log) saying it is in force; a
+lift is refused while the journal is broken, because it gives an authority back.
+A refused line keeps at most 512 bytes of each free-text field and says how long
+it was. A journal removed or rotated away while the service runs breaks at the
+next action, as a failed write does.
 
 ## Testing
 
-544 tests. Tier T3: these are authorization decisions where a wrong answer is
+571 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 766 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 796 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -855,7 +859,7 @@ store is this process's own. The lock
 against a second built binary and its release by SIGKILL are held by
 `internal/manifest`.
 
-**The audit journal (invariant 39) is held by 35 named mutants, each killed by
+**The audit journal (invariant 39) is held by 59 named mutants, each killed by
 the test named beside it in `scripts/audit-mutants.sh`**, which CI runs on
 every pull request the same way: a revocation, a lift, a refusal (each route)
 or a removal not recorded, a store-refused revocation recorded as durable and a
@@ -869,8 +873,20 @@ others, the lock skipped, a torn last line kept or cut one byte short or
 searched for in the first window only, the journal never handed to the server,
 an unset journal not said, one that cannot be opened letting the service
 start, and a journal path on another file this service owns, beside the store,
-with spaces or naming a directory accepted. A record that survives a SIGKILL
-and the next start is held by `internal/manifest`.
+with spaces or naming a directory accepted; a removal the store refused recorded
+as durable, a journal no longer at its path taking the next write, a file
+swapped in after the open taken, another owned file under another name (a
+linked directory, a relative path, a hard link) opened or compared only as
+spelled, a journal its group can reach refused or not said, one another user
+owns or in a directory others can write opened, a sticky directory refused, the
+tail judged by a size read before the lock, the same revocation repeated held
+again or held as another's, a plain revocation covering a ban, a ban replacing
+a revocation recording no ban, a 503 for a revocation or a lift in force not
+saying so, a lift asking whether the subject is banned outside its step, a
+refused line kept whole, a line stamped to the second, and the health route
+silent about a broken journal. A record that survives a SIGKILL and the next
+start, a journal renamed away under the running binary, and one that is the
+store through a linked directory are held by `internal/manifest`.
 
 **The removal of an agent (invariant 35) is held by 54 named mutants, each
 killed by the test named beside it in `scripts/quarantine-mutants.sh`**, which
@@ -1232,14 +1248,23 @@ How this version works, and where each claim was run.
   has expired; the startup log says so. With it, the journal grows by one line
   per action and is never compacted or rotated by this service: rotating it is
   the operator's, by moving it aside while the service is stopped (it holds a
-  lock on the file and refuses to start on a journal another process holds).
+  lock on the file and refuses to start on a journal another process holds). A
+  journal moved, removed or replaced while the service runs is noticed at the
+  next action and breaks the journal as a failed write does, so a rotation
+  without a stop costs lifts until a restart.
   Once a write to it fails the journal takes no more lines until a restart: from
   then on revocations still work and answer 503, and lifts are refused. A
   refused request's line is best effort, and the line of the first write that
   fails is lost even when that write is a lift, which is then in force; the log
-  says so. The journal holds who revoked whom and why, so it is mode 600 and
-  never served; the store and the event stream hold some of the same, as
-  before.
+  says so. A process killed after the store synced an action and before the
+  journal synced its line leaves the action in force with no line: no caller
+  was answered, and the restart does not add the line. A refused request's line
+  keeps 512 bytes of each free-text field, so a key can still grow the journal
+  by about two kilobytes per refused request; the journal shares its volume
+  with the store, and a full volume breaks both. The journal holds who revoked
+  whom and why, so others may not read it and it is never served; its group may
+  (a Kubernetes `fsGroup` volume adds the group's bits), and the startup log
+  says so. The store and the event stream hold some of the same, as before.
 - **A removal from the agents file is remembered only with a store.** Without
   `VOUCHRYX_REVOCATIONS_PATH` there is no enrolled record, so an agent taken out
   of the file while the service was down gets no revocation at the start, and a

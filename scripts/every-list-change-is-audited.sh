@@ -14,13 +14,16 @@
 #
 # HOW THE SUBJECTS ARE FOUND
 #
-# Every non-test file in internal/api/. A function that calls `.Revs.Add(` or
+# Every non-test Go file under cmd/ and internal/, so a list changed from
+# another package (a peer's mirrored revocation, a new command) is judged too.
+# A function that calls `.Revs.Add(` or
 # `.Revs.Lift(` must, on a later line of the same function and outside a
 # comment, call `.appendAudit(`, and must take `.storeMu.Lock()` on an earlier
 # line, so the record and the change are one step against a compaction
 # (internal/api/store.go). The list taken into a variable of its own
-# (`x := s.Revs`) is a finding too, because a mutator called through it would
-# be invisible here. Finding no mutator call at all is "measured nothing",
+# (`x := s.Revs`), handed to another function (`helper(s.Revs)`) or returned is
+# a finding too, because a mutator called through it would be invisible here:
+# the list is reached as `<server>.Revs.<method>(` and in no other way. Finding no mutator call at all is "measured nothing",
 # never OK.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,13 +31,16 @@ cd "$(dirname "$0")/.."
 python3 - <<'PY'
 import re, sys, pathlib
 
-SRCS = sorted(p for p in pathlib.Path("internal/api").glob("*.go") if not p.name.endswith("_test.go"))
-if not SRCS:
+SRCS = sorted(p for root in ("cmd", "internal") for p in pathlib.Path(root).rglob("*.go")
+              if not p.name.endswith("_test.go"))
+if not any(p.parts[:2] == ("internal", "api") for p in SRCS):
     print("no non-test .go file exists under internal/api, so this gate measured nothing.")
     sys.exit(1)
 
 mutator = re.compile(r"\.Revs\.(Add|Lift)\(")
-alias = re.compile(r"(:=|=)\s*[A-Za-z_][A-Za-z0-9_]*\.Revs\s*($|[^.\w])")
+# Every use of the list but a method call on it, and but the one assignment
+# that gives a server its list.
+escape = re.compile(r"\.Revs\b(?!\s*\.)(?!\s*=[^=])")
 subjects, bad = 0, []
 for src in SRCS:
     lines = src.read_text().split("\n")
@@ -48,9 +54,9 @@ for src in SRCS:
         if current is None:
             continue
         code = line.split("//", 1)[0]
-        if alias.search(code):
-            bad.append(f"{src}:{i}: {current['name']} takes the revocation list into a variable of its own, "
-                       "so a change made through it cannot be judged here")
+        if escape.search(code):
+            bad.append(f"{src}:{i}: {current['name']} takes the revocation list into a variable of its own "
+                       "or hands it on, so a change made through it cannot be judged here")
         if ".storeMu.Lock()" in code and current["lock"] is None:
             current["lock"] = i
         if mutator.search(code):

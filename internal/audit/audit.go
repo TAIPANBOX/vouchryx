@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 )
 
@@ -76,6 +77,11 @@ type Opened struct {
 	TornTail bool
 	// Created is true when the file did not exist before this start.
 	Created bool
+	// GroupAccess is true when the file's group may read or write it. Allowed,
+	// because a volume mounted with a group (a Kubernetes fsGroup) adds those
+	// bits to every file on it, and said at startup, because the journal names
+	// people and incidents.
+	GroupAccess bool
 }
 
 // Journal appends records to the file and syncs each one before it returns.
@@ -97,15 +103,20 @@ type Journal struct {
 // Open opens the journal at path for appending, creating it with mode 600.
 //
 // It refuses a path that is not a regular file (a symlink, a directory, a
-// FIFO, a device), a file its group or others can read or write (the journal
-// names people, systems and incidents, the reason invariant 21 keeps them off
-// the public list), and a journal another process holds (an exclusive flock on
-// the file itself, held for the life of the process: the journal is never
-// replaced by rename, so the lock cannot be left on a file the path no longer
-// names). A new file's directory is synced, so the first line is not lost to a
-// crash that forgets the file. A last line that does not end in a newline is
-// cut off and reported (Opened.TornTail).
-func Open(path string) (*Journal, Opened, error) {
+// FIFO, a device), a file others can read or write or that this process's user
+// does not own, a directory others can write without the sticky bit (whoever
+// can write the directory can put another file in the journal's place), a
+// file that is one of owned (the other files this service reads or writes, by
+// the setting that names them, compared as files and not as spellings: a
+// symlinked directory, a relative path or a hard link name the same file), and
+// a journal another process holds (an exclusive flock on the file itself, held
+// for the life of the process: the journal is never replaced by rename, so the
+// lock cannot be left on a file the path no longer names). Group access is
+// allowed and reported (Opened.GroupAccess). A new file's directory is synced,
+// so the first line is not lost to a crash that forgets the file. A last line
+// that does not end in a newline is cut off and reported (Opened.TornTail),
+// read only once the lock is held, so a previous owner's last write is whole.
+func Open(path string, owned map[string]string) (*Journal, Opened, error) {
 	var got Opened
 	if path == "" {
 		return nil, got, fmt.Errorf("%s is empty", Var)
@@ -121,30 +132,47 @@ func Open(path string) (*Journal, Opened, error) {
 			return nil, got, err
 		}
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600) // #nosec G304 -- the operator-supplied path, checked above and below
+	if err := dirUsable(filepath.Dir(path)); err != nil {
+		return nil, got, err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE|noFollow, 0o600) // #nosec G304 -- the operator-supplied path, checked above and below
 	if err != nil {
 		return nil, got, fmt.Errorf("%s: opening %s: %w", Var, path, err)
+	}
+	if afterOpen != nil {
+		afterOpen()
 	}
 	held, err := f.Stat()
 	if err == nil {
 		err = usable(path, held)
 	}
 	if err == nil {
-		// What was opened is what the path names now: not a symlink swapped in
+		// What was opened is what the path names now: not a file swapped in
 		// between the check and the open.
-		var now os.FileInfo
-		if now, err = os.Lstat(path); err == nil && !os.SameFile(held, now) {
-			err = fmt.Errorf("%s %s was replaced while it was being opened", Var, path)
-		}
-		if err == nil && !got.Created && !os.SameFile(before, held) {
-			err = fmt.Errorf("%s %s was replaced while it was being opened", Var, path)
-		}
+		err = sameAsPath(held, path)
+	}
+	if err == nil && !got.Created && !os.SameFile(before, held) {
+		err = fmt.Errorf("%s %s was replaced while it was being opened", Var, path)
+	}
+	if err == nil {
+		err = notOwned(path, held, owned)
+	}
+	if err == nil && beforeLock != nil {
+		beforeLock()
 	}
 	if err == nil {
 		err = lock(f, path)
 	}
 	if err == nil {
+		// The size is read under the lock: a previous owner that appended
+		// between an earlier stat and the lock has finished by now.
+		held, err = f.Stat()
+	}
+	if err == nil {
 		got.TornTail, err = cutTornTail(f, held.Size())
+	}
+	if err == nil {
+		got.GroupAccess = held.Mode().Perm()&0o070 != 0
 	}
 	if err == nil && got.Created {
 		err = syncDir(filepath.Dir(path))
@@ -162,12 +190,73 @@ func usable(path string, fi os.FileInfo) error {
 		return fmt.Errorf("%s %s is not a regular file (a symlink, a directory or a device is refused): "+
 			"the journal is a file this service owns", Var, path)
 	}
-	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Errorf("%s %s is mode %o: it names who revoked whom and why, so only this service may read "+
-			"or write it (mode 600)", Var, path, perm)
+	if perm := fi.Mode().Perm(); perm&0o007 != 0 {
+		return fmt.Errorf("%s %s is mode %o: it names who revoked whom and why, so others may neither read "+
+			"nor write it (mode 600, or 660 on a volume mounted with a group)", Var, path, perm)
+	}
+	if !ownedByThisUser(fi) {
+		return fmt.Errorf("%s %s belongs to another user: the journal is a file this service owns", Var, path)
 	}
 	return nil
 }
+
+// dirUsable refuses a directory others can write without the sticky bit:
+// whoever can write it can rename another file into the journal's place.
+func dirUsable(dir string) error {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("%s: the directory %s: %w", Var, dir, err)
+	}
+	if m := fi.Mode(); m.Perm()&0o002 != 0 && m&os.ModeSticky == 0 {
+		return fmt.Errorf("%s: the directory %s is mode %o: others can write it, so others could put another "+
+			"file where the journal is", Var, dir, m.Perm())
+	}
+	return nil
+}
+
+// sameAsPath answers nil when path still names the file held is: not removed,
+// not renamed away, not replaced. A journal that is no longer the file its
+// path names is no record anybody will find.
+func sameAsPath(held os.FileInfo, path string) error {
+	now, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("%s %s is no longer the file this service writes: %w", Var, path, err)
+	}
+	if !os.SameFile(held, now) {
+		return fmt.Errorf("%s %s is no longer the file this service writes: it was replaced", Var, path)
+	}
+	return nil
+}
+
+// notOwned refuses a journal that is another file this service owns, whatever
+// path spells it: compared as files, so a symlinked directory, a relative path
+// and a hard link are all the file they name. A file that does not exist yet
+// is the setting's own path check (internal/config).
+func notOwned(path string, held os.FileInfo, owned map[string]string) error {
+	names := make([]string, 0, len(owned))
+	for name := range owned {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		other, err := os.Stat(owned[name])
+		if err != nil {
+			continue
+		}
+		if os.SameFile(held, other) {
+			return fmt.Errorf("%s %s is the same file as %s (%s): the journal is a file of its own", Var, path, name, owned[name])
+		}
+	}
+	return nil
+}
+
+// afterOpen, when set (tests only), runs between the open and the checks on
+// what was opened, so a test can swap the file in that window.
+var afterOpen func()
+
+// beforeLock, when set (tests only), runs just before the lock is taken, so a
+// test can be the previous owner finishing a write in that window.
+var beforeLock func()
 
 // cutTornTail truncates the file after its last newline when it does not end
 // in one, and answers whether it did.
@@ -245,6 +334,18 @@ func (j *Journal) Append(r Record) error {
 	}
 	if j.f == nil {
 		return errClosed
+	}
+	// The path still names this file: a journal removed or rotated away while
+	// this runs would take every later line where nobody reads it, and answer
+	// success for a lift nobody can find. Breaks the journal like any failed
+	// write, so the lift that follows is refused (invariant 39).
+	held, err := j.f.Stat()
+	if err == nil {
+		err = sameAsPath(held, j.path)
+	}
+	if err != nil {
+		j.broken = fmt.Errorf("the audit journal stopped taking writes after: %w", err)
+		return j.broken
 	}
 	if err := j.step("write"); err != nil {
 		j.broken = fmt.Errorf("the audit journal stopped taking writes after: %w", err)

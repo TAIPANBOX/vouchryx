@@ -77,11 +77,55 @@ Feature: Who ended or gave back an authority, kept after the list forgets
     When the service starts
     Then that half line is cut off and every whole line is kept
 
-  # @test:TestAJournalItsGroupOrOthersCanReachIsRefused
+  # @test:TestAJournalOthersCanReachIsRefusedAndGroupAccessIsSaid
   Scenario: A journal others can read refuses the start
-    Given a journal file its group or others can read or write
+    Given a journal file others can read or write
     When the service starts
     Then it refuses, because the journal names people and incidents
+
+  # @test:TestAJournalItsGroupCanReachStartsAndSaysSo
+  Scenario: A journal on a volume mounted with a group starts and says so
+    Given a journal file its group can read and write, and others cannot
+    When the service starts
+    Then it starts, and its log says the group can reach the journal
+
+  # @test:TestAJournalRemovedWhileTheBinaryRunsRefusesTheNextLift
+  Scenario: A journal moved away while the service runs takes no more lines
+    Given a running service whose journal is removed or rotated away
+    When an operator bans a person and then lifts the ban
+    Then the ban is in force and the answer says it was not recorded
+    And the lift is refused, and nothing is written where nobody reads it
+
+  # @test:TestAJournalThatIsTheStoreThroughALinkRefusesTheBinary
+  Scenario: A journal that is another file of the service under another name refuses the start
+    Given a journal path that reaches the store through a linked directory, a relative path or a hard link
+    When the service starts
+    Then it refuses, and the other file is left as it was
+
+  # @test:TestARevocationNotRecordedSaysItIsInForceAndARepeatIsHeldOnce
+  Scenario: A revocation that was not recorded says it is in force, and a repeat changes nothing
+    Given a journal that cannot take the next line
+    When an operator bans a person, and repeats the ban because the answer was an error
+    Then every answer says the ban is in force beside the error
+    And the list holds the ban once
+
+  # @test:TestTwoLiftsAtOnceRecordOneLift
+  Scenario: Two lifts of one ban at once lift it once
+    Given a banned agent
+    When two operators lift the ban at the same moment
+    Then one lift is made and recorded, and the other is refused as not banned
+
+  # @test:TestARefusedLineCutsItsFreeText
+  Scenario: A refused request cannot write a line of any length
+    Given a caller with a key that sends a refused request with a very long reason
+    When the refusal is recorded
+    Then its line keeps the start of the reason and says how long it was
+
+  # @test:TestTheHealthRouteSaysTheJournalIsBroken
+  Scenario: A broken journal is said by the health route
+    Given a journal that stopped taking writes
+    When the health route is asked
+    Then it still answers ready and says the journal is not durable
 
   # @test:TestTheStartupLogSaysOperatorActionsHaveNoDurableRecordWithoutAJournal
   Scenario: Without a journal the service says so

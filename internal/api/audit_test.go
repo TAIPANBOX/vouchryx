@@ -8,12 +8,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TAIPANBOX/vouchryx/internal/audit"
+	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 )
 
 // Invariant 39: every revoke, ban, lift and agent removal is a line of the
@@ -27,7 +30,7 @@ const auditReason = "credential pasted in INC-4471"
 func withJournal(t *testing.T, s *Server) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "audit.ndjson")
-	j, _, err := audit.Open(path)
+	j, _, err := audit.Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,5 +382,172 @@ func TestNothingServedCarriesTheJournal(t *testing.T) {
 		if strings.Contains(w.Body.String(), "stopped from the console") || strings.Contains(w.Body.String(), audit.Schema) {
 			t.Fatalf("GET %s serves the journal: %s", p, w.Body)
 		}
+	}
+}
+
+func bodyOf(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("the answer is not JSON: %s", w.Body)
+	}
+	return body
+}
+
+// A revocation the journal did not record is in force, and the answer says so
+// beside the error, so a caller does not repeat it; one that repeats it anyway
+// does not grow the list (revoke.List.Add holds it once).
+func TestARevocationNotRecordedSaysItIsInForceAndARepeatIsHeldOnce(t *testing.T) {
+	a := wallAgentStand(t)
+	a.srv.Store = &recordingStore{}
+	a.srv.Audit = &fakeJournal{}
+	before := len(a.srv.Revs.Active(a.srv.now()))
+	for i := 0; i < 4; i++ {
+		w := a.ban(t, triage)
+		b := bodyOf(t, w)
+		if w.Code != http.StatusServiceUnavailable || b["error"] != "temporarily_unavailable" ||
+			b["revoked"] != true || b["banned"] != true || b["durable"] != true {
+			t.Fatalf("a ban in force and not recorded answered %d %v", w.Code, b)
+		}
+	}
+	if got := len(a.srv.Revs.Active(a.srv.now())) - before; got != 1 {
+		t.Fatalf("four repeats of one ban are %d entries", got)
+	}
+}
+
+// The same holds for a revocation the store refused: in force here, said.
+func TestARevocationTheStoreRefusedSaysItIsInForce(t *testing.T) {
+	s := wallClockStand(t)
+	s.srv.Store = &failingStore{}
+	w := s.revoke(t, wellFormedRevocation, revokeTestKey)
+	if b := bodyOf(t, w); w.Code != http.StatusServiceUnavailable || b["revoked"] != true || b["durable"] != false {
+		t.Fatalf("a revocation the store refused answered %d %v", w.Code, b)
+	}
+}
+
+// A lift whose own record failed is in force, and the answer says so.
+func TestALiftWhoseRecordFailedSaysItWasLifted(t *testing.T) {
+	a := wallAgentStand(t)
+	a.srv.Store = &recordingStore{}
+	a.srv.Audit = &fakeJournal{take: 1, hideBroken: true}
+	if w := a.ban(t, triage); w.Code != http.StatusOK {
+		t.Fatalf("ban: %d", w.Code)
+	}
+	w := a.lift(t, liftTriage, revokeTestKey)
+	if b := bodyOf(t, w); w.Code != http.StatusServiceUnavailable || b["lifted"] != true || b["error"] != "temporarily_unavailable" {
+		t.Fatalf("a lift in force and not recorded answered %d %v", w.Code, b)
+	}
+}
+
+// An agent's removal the store refused is in force here and forgotten by a
+// restart, and its line says so.
+func TestARemovalTheStoreRefusedIsRecordedAsNotDurable(t *testing.T) {
+	a := wallAgentStand(t)
+	a.srv.Store = &failingStore{}
+	path := withJournal(t, a.srv)
+	a.srv.Cfg.Agents.Replace(withoutTriage(t))
+	if got := a.srv.RevokeRemovedAgents([]string{triage}); len(got.Revoked) != 1 {
+		t.Fatalf("the removal: %+v", got)
+	}
+	if r := onlyRecord(t, path); r.Action != audit.ActionAgentRemoved || r.Durable {
+		t.Fatalf("a removal only memory holds is recorded as %+v", r)
+	}
+}
+
+// blockingStore holds the first lift inside the store's step until released.
+type blockingStore struct {
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (b *blockingStore) Append(e revoke.Entry) error {
+	if e.Lift {
+		b.once.Do(func() {
+			close(b.entered)
+			<-b.release
+		})
+	}
+	return nil
+}
+
+// Two lifts of one subject at once lift it once: whether the subject is
+// banned is asked in the same step as the lift, so the second one, which
+// waited for the first, finds no ban and is recorded as refused.
+func TestTwoLiftsAtOnceRecordOneLift(t *testing.T) {
+	a := wallAgentStand(t)
+	path := withJournal(t, a.srv)
+	if w := a.ban(t, triage); w.Code != http.StatusOK {
+		t.Fatalf("ban: %d", w.Code)
+	}
+	st := &blockingStore{entered: make(chan struct{}), release: make(chan struct{})}
+	a.srv.Store = st
+	codes := make(chan int, 2)
+	go func() { codes <- a.lift(t, liftTriage, revokeTestKey).Code }()
+	<-st.entered
+	go func() { codes <- a.lift(t, liftTriage, revokeTestKey).Code }()
+	time.Sleep(50 * time.Millisecond) // the second lift reaches the step and waits
+	close(st.release)
+	got := []int{<-codes, <-codes}
+	sort.Ints(got)
+	if got[0] != http.StatusOK || got[1] != http.StatusBadRequest {
+		t.Fatalf("two lifts at once answered %v, want one 200 and one subject_not_banned", got)
+	}
+	lifts := 0
+	for _, r := range journal(t, path) {
+		if r.Action == audit.ActionLift && r.Outcome == audit.Applied {
+			lifts++
+		}
+	}
+	if lifts != 1 {
+		t.Fatalf("two lifts at once recorded %d applied lifts", lifts)
+	}
+}
+
+// A refusal costs the caller nothing, so its line keeps at most
+// RefusedFieldBytes of each free-text field, and says how long it was.
+func TestARefusedLineCutsItsFreeText(t *testing.T) {
+	a := wallAgentStand(t)
+	path := withJournal(t, a.srv)
+	long := strings.Repeat("é", 5000) // 10,000 bytes, cut on a rune boundary
+	body := `{"reason":"` + long + `","subject":"agent://acme/triage"}`
+	if w := a.revoke(t, body, revokeTestKey); w.Code != http.StatusBadRequest {
+		t.Fatalf("a revocation with no actor answered %d", w.Code)
+	}
+	r := onlyRecord(t, path)
+	if r.Outcome != audit.Refused || len(r.Reason) > RefusedFieldBytes+40 ||
+		!strings.HasSuffix(r.Reason, "...(cut, 10000 bytes)") || !utf8.ValidString(r.Reason) {
+		t.Fatalf("the refused line keeps a reason of %d bytes: %.80q", len(r.Reason), r.Reason)
+	}
+}
+
+// Two lines in one second keep their order in the record itself.
+func TestALineIsStampedToTheNanosecond(t *testing.T) {
+	s := newStand(t)
+	at := time.Unix(s.srv.now().Unix(), 123_456_789)
+	s.srv.Now = func() time.Time { return at }
+	path := withJournal(t, s.srv)
+	_ = s.revoke(t, `{"jti":"tok-1","actor":"user://acme/alice","reason":"r"}`, revokeTestKey)
+	ts, err := time.Parse(time.RFC3339Nano, onlyRecord(t, path).TS)
+	if err != nil || !ts.Equal(s.srv.now().UTC()) {
+		t.Fatalf("the line is stamped %v (%v), want %v", ts, err, s.srv.now().UTC())
+	}
+}
+
+// A broken journal is said by /healthz without failing it: tokens are still
+// issued, and a restart is what brings the journal back.
+func TestTheHealthRouteSaysTheJournalIsBroken(t *testing.T) {
+	s := newStand(t)
+	get := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		s.srv.Routes().ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
+		return w
+	}
+	s.srv.Audit = &fakeJournal{take: 1}
+	if w := get(); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "audit_journal") {
+		t.Fatalf("a working journal: %d %s", w.Code, w.Body)
+	}
+	s.srv.Audit = &fakeJournal{broken: errors.New("no space left on device")}
+	if w := get(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"audit_journal":"not_durable"`) {
+		t.Fatalf("a broken journal: %d %s", w.Code, w.Body)
 	}
 }

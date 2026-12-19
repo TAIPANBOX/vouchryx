@@ -2,7 +2,9 @@ package api
 
 import (
 	"log"
+	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TAIPANBOX/vouchryx/internal/audit"
 )
@@ -26,7 +28,9 @@ func (s *Server) appendAudit(r audit.Record) error {
 	if s.Audit == nil {
 		return nil
 	}
-	r.TS = s.now().UTC().Format(time.RFC3339)
+	// To the nanosecond, so two lines in one second keep their order in the
+	// record as well as by their place in the file.
+	r.TS = s.now().UTC().Format(time.RFC3339Nano)
 	return s.Audit.Append(r)
 }
 
@@ -34,8 +38,15 @@ func (s *Server) appendAudit(r audit.Record) error {
 // service refused. It changed nothing, so the record is best effort: a
 // journal that cannot take it leaves the refusal as it was and says so in the
 // log.
+//
+// Every free-text field is cut to RefusedFieldBytes: a refusal costs the
+// caller nothing, so a valid key, even a narrow one, could otherwise write a
+// line the size of the body cap on every request, and fill the volume the
+// store shares with the journal.
 func (s *Server) auditRefused(r audit.Record, why string) {
 	r.Outcome, r.Refusal, r.Durable = audit.Refused, why, false
+	r.JTI, r.Subject = capField(r.JTI), capField(r.Subject)
+	r.Actor, r.Reason = capField(r.Actor), capField(r.Reason)
 	if err := s.appendAudit(r); err != nil {
 		log.Printf("vouchryx: the refused %s (subject=%q jti=%q refusal=%s) is NOT in %s: %v",
 			r.Action, r.Subject, r.JTI, why, audit.Var, err)
@@ -58,4 +69,21 @@ func revokeAction(ban bool) string {
 		return audit.ActionBan
 	}
 	return audit.ActionRevoke
+}
+
+// RefusedFieldBytes is the most of any one free-text field a refused line
+// keeps (auditRefused).
+const RefusedFieldBytes = 512
+
+// capField cuts v to RefusedFieldBytes on a rune boundary and says how long it
+// was.
+func capField(v string) string {
+	if len(v) <= RefusedFieldBytes {
+		return v
+	}
+	cut := RefusedFieldBytes
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return v[:cut] + "...(cut, " + strconv.Itoa(len(v)) + " bytes)"
 }

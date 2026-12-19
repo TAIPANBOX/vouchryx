@@ -448,7 +448,7 @@ fault "audit mutants: the named test stops checking what its mutant breaks" \
   fail ./scripts/audit-mutants.sh
 
 fault "audit mutants: the mutated text moved, so the mutant measures nothing" \
-  internal/audit/audit.go '	if perm := fi.Mode().Perm(); perm&0o077 != 0 {' '	if perm := fi.Mode().Perm(); 0 != perm&0o077 {' \
+  internal/audit/audit.go '	if perm := fi.Mode().Perm(); perm&0o007 != 0 {' '	if perm := fi.Mode().Perm(); 0 != perm&0o007 {' \
   fail ./scripts/audit-mutants.sh
 
 fault "audit mutants: a comment beside the mutated text" \
@@ -465,7 +465,7 @@ fault "audit: a revocation changes the list and records nothing" \
   fail ./scripts/every-list-change-is-audited.sh
 
 fault "audit: a lift changes the ban set and records nothing" \
-  internal/api/store.go '	return nil, s.appendAudit(a)' '	return nil, nil' \
+  internal/api/store.go '	return liftOutcome{Audit: s.appendAudit(a)}' '	return liftOutcome{}' \
   fail ./scripts/every-list-change-is-audited.sh
 
 fault "audit: an agent's removal changes the list and records nothing" \
@@ -482,6 +482,14 @@ fault "audit: a removal changes the list outside storeMu" \
 
 fault "audit: the list is taken into a variable of its own" \
   internal/api/store.go '	snapshot := s.Revs.Snapshot(s.now())' $'\trevs := s.Revs\n\tsnapshot := revs.Snapshot(s.now())' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: the list is handed to another function" \
+  internal/api/store.go '	snapshot := s.Revs.Snapshot(s.now())' '	snapshot := snapshotOf(s.Revs, s.now())' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: another package changes the list and records nothing" \
+  cmd/vouchryx/main.go '		logRemovals(rec)' $'\t\tlogRemovals(rec)\n\t\t_ = srv.Revs.Lift("user://acme/bob")' \
   fail ./scripts/every-list-change-is-audited.sh
 
 fault_all_multi "audit: no change to the list is left to judge" \

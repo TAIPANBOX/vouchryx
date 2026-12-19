@@ -41,13 +41,13 @@ func readAuditPath() (string, error) {
 	if strings.HasSuffix(raw, "/") || filepath.Base(raw) == "." || filepath.Base(raw) == ".." {
 		return "", fmt.Errorf("%s is %q: it names a directory, and the journal is a file", AuditVar, raw)
 	}
-	clean := filepath.Clean(raw)
+	mine := resolved(raw)
 	for _, o := range ownedPaths {
 		other := os.Getenv(o.name)
 		if other == "" {
 			continue
 		}
-		if filepath.Clean(other+o.suffix) == clean {
+		if resolved(other+o.suffix) == mine {
 			what := o.name
 			if o.suffix != "" {
 				what += " plus " + o.suffix
@@ -56,4 +56,33 @@ func readAuditPath() (string, error) {
 		}
 	}
 	return raw, nil
+}
+
+// resolved spells a path the way the filesystem reads it: absolute, and with
+// its directory's symlinks followed, so `link/rev.ndjson` and the path through
+// the directory it points at are one path. A directory that does not exist yet
+// is taken as written. Whether two existing files are one file (a hard link) is
+// asked of the files themselves when the journal opens (audit.Open).
+func resolved(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(dir, filepath.Base(abs))
+	}
+	return abs
+}
+
+// OwnedPaths names the other files this service reads or writes, by the
+// setting (and suffix) that names them, for audit.Open to compare the journal
+// against as files.
+func OwnedPaths() map[string]string {
+	out := map[string]string{}
+	for _, o := range ownedPaths {
+		if v := os.Getenv(o.name); v != "" {
+			out[o.name+o.suffix] = v + o.suffix
+		}
+	}
+	return out
 }

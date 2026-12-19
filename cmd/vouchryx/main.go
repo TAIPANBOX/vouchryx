@@ -430,10 +430,14 @@ func openAudit(cfg config.Config, srv *api.Server, stderr io.Writer) (*audit.Jou
 			"have no durable record: the log line is all that is kept of who did it and why", audit.Var)
 		return nil, true
 	}
-	j, got, err := audit.Open(cfg.AuditPath)
+	j, got, err := audit.Open(cfg.AuditPath, config.OwnedPaths())
 	if err != nil {
 		fmt.Fprintf(stderr, "vouchryx: refusing to start: %v\n", err)
 		return nil, false
+	}
+	if got.GroupAccess {
+		log.Printf("vouchryx: %s %s may be read or written by its group (a volume mounted with a group adds those bits); "+
+			"others may not, and only this service's user owns it", audit.Var, cfg.AuditPath)
 	}
 	if got.TornTail {
 		log.Printf("vouchryx: cut a half-written last line off %s; no caller was told it was kept", cfg.AuditPath)

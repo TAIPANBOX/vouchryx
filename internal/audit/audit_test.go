@@ -41,7 +41,7 @@ func lines(t *testing.T, path string) []Record {
 
 func mustOpen(t *testing.T, path string) *Journal {
 	t.Helper()
-	j, _, err := Open(path)
+	j, _, err := Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +85,8 @@ func TestANewJournalIsMode600(t *testing.T) {
 	}
 }
 
-func TestAJournalItsGroupOrOthersCanReachIsRefused(t *testing.T) {
-	for _, mode := range []os.FileMode{0o640, 0o604, 0o620, 0o602, 0o644} {
+func TestAJournalOthersCanReachIsRefusedAndGroupAccessIsSaid(t *testing.T) {
+	for _, mode := range []os.FileMode{0o604, 0o602, 0o644, 0o666, 0o601} {
 		path := journalPath(t)
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -94,8 +94,186 @@ func TestAJournalItsGroupOrOthersCanReachIsRefused(t *testing.T) {
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := Open(path); err == nil || !strings.Contains(err.Error(), "mode 600") {
+		if _, _, err := Open(path, nil); err == nil || !strings.Contains(err.Error(), "others may neither read nor write") {
 			t.Errorf("a journal of mode %o opened: %v", mode, err)
+		}
+	}
+	// A volume mounted with a group (a Kubernetes fsGroup) gives every file
+	// on it the group's bits: allowed, and said.
+	for _, mode := range []os.FileMode{0o640, 0o620, 0o660} {
+		path := journalPath(t)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		j, got, err := Open(path, nil)
+		if err != nil {
+			t.Fatalf("a journal of mode %o was refused: %v", mode, err)
+		}
+		if !got.GroupAccess {
+			t.Errorf("a journal of mode %o did not say its group can reach it", mode)
+		}
+		_ = j.Close()
+	}
+}
+
+func TestAJournalOfAnotherUserIsRefused(t *testing.T) {
+	path := journalPath(t)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	me := euid
+	t.Cleanup(func() { euid = me })
+	euid = func() int { return me() + 1 }
+	if _, _, err := Open(path, nil); err == nil || !strings.Contains(err.Error(), "belongs to another user") {
+		t.Fatalf("a journal another user owns opened: %v", err)
+	}
+}
+
+func TestADirectoryOthersCanWriteIsRefusedUnlessSticky(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Open(filepath.Join(dir, "audit.ndjson"), nil); err == nil || !strings.Contains(err.Error(), "others can write it") {
+		t.Fatalf("a journal in a directory others can write opened: %v", err)
+	}
+	if err := os.Chmod(dir, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	j, _, err := Open(filepath.Join(dir, "audit.ndjson"), nil)
+	if err != nil {
+		t.Fatalf("a journal in a sticky directory was refused: %v", err)
+	}
+	_ = j.Close()
+}
+
+// A journal removed or rotated away while this runs would take every later
+// line where nobody reads it. The next append sees the path no longer names
+// the file and breaks the journal, as any failed write does.
+func TestAJournalNoLongerAtItsPathBreaksAtTheNextWrite(t *testing.T) {
+	for _, how := range []string{"removed", "renamed away", "replaced"} {
+		t.Run(how, func(t *testing.T) {
+			path := journalPath(t)
+			j := mustOpen(t, path)
+			if err := j.Append(Record{Action: ActionRevoke, Outcome: Applied, JTI: "before"}); err != nil {
+				t.Fatal(err)
+			}
+			switch how {
+			case "removed":
+				_ = os.Remove(path)
+			case "renamed away":
+				_ = os.Rename(path, path+".1")
+			case "replaced":
+				_ = os.Rename(path, path+".1")
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := j.Append(Record{Action: ActionLift, Outcome: Applied, Subject: "user://acme/bob"}); err == nil ||
+				!strings.Contains(err.Error(), "no longer the file") {
+				t.Fatalf("a journal %s took a write: %v", how, err)
+			}
+			if j.Broken() == nil {
+				t.Fatalf("a journal %s says it takes writes", how)
+			}
+			if b, _ := os.ReadFile(path + ".1"); strings.Contains(string(b), "bob") {
+				t.Fatalf("the line went to the file nobody reads: %s", b)
+			}
+		})
+	}
+}
+
+func TestAFileSwappedInAfterTheOpenIsRefused(t *testing.T) {
+	path := journalPath(t)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { afterOpen = nil })
+	afterOpen = func() {
+		_ = os.Rename(path, path+".old")
+		_ = os.WriteFile(path, nil, 0o600)
+	}
+	if _, _, err := Open(path, nil); err == nil || !strings.Contains(err.Error(), "no longer the file") {
+		t.Fatalf("a journal swapped after the open was taken: %v", err)
+	}
+}
+
+// The journal must be none of the other files this service owns, whatever
+// path spells them: through a symlinked directory, as a relative path, or as a
+// hard link. A refused open leaves that file as it was, even one whose last
+// line has no newline (which the journal would otherwise cut).
+func TestAJournalThatIsAnotherOwnedFileUnderAnyNameIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(real, "agents.txt")
+	const content = "agent://acme/a|key|sha256:00"
+	if err := os.WriteFile(store, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	hard := filepath.Join(real, "hard.ndjson")
+	if err := os.Link(store, hard); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(real)
+	owned := map[string]string{"VOUCHRYX_AGENTS_FILE": store}
+	for _, p := range []string{filepath.Join(link, "agents.txt"), "agents.txt", hard} {
+		if _, _, err := Open(p, owned); err == nil || !strings.Contains(err.Error(), "same file as VOUCHRYX_AGENTS_FILE") {
+			t.Errorf("a journal at %s, the agents file, opened: %v", p, err)
+		}
+	}
+	if b, _ := os.ReadFile(store); string(b) != content {
+		t.Fatalf("a refused open changed the agents file: %q", b)
+	}
+	j, _, err := Open(filepath.Join(real, "audit.ndjson"), owned)
+	if err != nil {
+		t.Fatalf("a journal of its own was refused: %v", err)
+	}
+	_ = j.Close()
+}
+
+// A previous owner's last write that ends after this start first looked at
+// the file and before it took the lock is still whole or cut: the size is read
+// under the lock, so the first new line is never glued to it.
+func TestTheTailIsJudgedUnderTheLock(t *testing.T) {
+	path := journalPath(t)
+	if err := os.WriteFile(path, []byte("{\"schema\":\"x\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { beforeLock = nil })
+	beforeLock = func() {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString("{\"half")
+		_ = f.Close()
+	}
+	j, got, err := Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.TornTail {
+		t.Fatal("the half-written line appended before the lock was not cut")
+	}
+	if err := j.Append(Record{Action: ActionBan, Outcome: Applied, Subject: "user://acme/bob"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = j.Close()
+	b, _ := os.ReadFile(path)
+	for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("a line is not whole: %q", line)
 		}
 	}
 }
@@ -119,31 +297,31 @@ func TestAPathThatIsNotARegularFileIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, path := range map[string]string{"a symlink": link, "a FIFO": fifo, "a directory": sub} {
-		if j, _, err := Open(path); err == nil {
+		if j, _, err := Open(path, nil); err == nil {
 			_ = j.Close()
 			t.Errorf("%s opened as a journal", name)
 		} else if !strings.Contains(err.Error(), "not a regular file") {
 			t.Errorf("%s was refused for the wrong reason: %v", name, err)
 		}
 	}
-	if _, _, err := Open(""); err == nil {
+	if _, _, err := Open("", nil); err == nil {
 		t.Error("an empty path opened as a journal")
 	}
-	if _, _, err := Open(filepath.Join(dir, "missing", "audit.ndjson")); err == nil {
+	if _, _, err := Open(filepath.Join(dir, "missing", "audit.ndjson"), nil); err == nil {
 		t.Error("a journal in a directory that does not exist opened")
 	}
 }
 
 func TestASecondOpenOfTheSameJournalIsRefusedUntilTheFirstCloses(t *testing.T) {
 	path := journalPath(t)
-	first, _, err := Open(path)
+	first, _, err := Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := first.Append(Record{Action: ActionBan, Outcome: Applied, Subject: "user://acme/bob"}); err != nil {
 		t.Fatal(err)
 	}
-	if j, _, err := Open(path); !errors.Is(err, ErrInUse) {
+	if j, _, err := Open(path, nil); !errors.Is(err, ErrInUse) {
 		if j != nil {
 			_ = j.Close()
 		}
@@ -168,7 +346,7 @@ func TestASecondOpenOfTheSameJournalIsRefusedUntilTheFirstCloses(t *testing.T) {
 func TestAReopenKeepsEveryEarlierLine(t *testing.T) {
 	path := journalPath(t)
 	for i := 0; i < 3; i++ {
-		j, got, err := Open(path)
+		j, got, err := Open(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -220,7 +398,7 @@ func TestAFailedWriteBreaksTheJournalForEveryLaterWrite(t *testing.T) {
 }
 
 func TestAClosedJournalTakesNoWrite(t *testing.T) {
-	j, _, err := Open(journalPath(t))
+	j, _, err := Open(journalPath(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +437,7 @@ func TestAJournalCutAtEveryByteKeepsExactlyItsWholeLines(t *testing.T) {
 		if err := os.WriteFile(path, full[:cut], 0o600); err != nil {
 			t.Fatal(err)
 		}
-		j, got, err := Open(path)
+		j, got, err := Open(path, nil)
 		if err != nil {
 			t.Fatalf("cut at %d: %v", cut, err)
 		}
@@ -288,7 +466,7 @@ func TestALongTornLineIsCutToTheLastWholeLine(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	j, got, err := Open(path)
+	j, got, err := Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +478,7 @@ func TestALongTornLineIsCutToTheLastWholeLine(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Repeat("y", 70<<10)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	j, got, err = Open(path)
+	j, got, err = Open(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

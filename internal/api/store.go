@@ -85,21 +85,44 @@ func (s *Server) recordRevocation(e revoke.Entry, a audit.Record) (listErr, stor
 	return nil, storeErr, s.appendAudit(a)
 }
 
-// recordLift writes a lift to the store, ends the ban in memory and records
-// it in the audit journal, as one step against a compaction. A lift the store
-// refuses lifts nothing (invariant 25) and is recorded by the caller as
-// refused; a lift the journal refuses is in force, and auditErr says so.
-func (s *Server) recordLift(e revoke.Entry, a audit.Record) (storeErr, auditErr error) {
+// recordLift ends a standing ban: it asks whether the subject is banned and
+// whether the journal takes writes, writes the lift to the store, ends the ban
+// in memory and records it in the audit journal, all as one step against a
+// compaction and against another lift. Asked inside the step, so two lifts of
+// one subject at once record one lift and one refusal, and no lift slips past
+// a journal that broke while it waited. A lift the store refuses lifts nothing
+// (invariant 25); a lift the journal refuses is in force, and Audit says so.
+func (s *Server) recordLift(e revoke.Entry, a audit.Record) liftOutcome {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
+	if _, banned := s.Revs.Banned([]string{e.Subject}); !banned {
+		return liftOutcome{NotBanned: true}
+	}
+	if err := s.auditBroken(); err != nil {
+		return liftOutcome{Journal: err}
+	}
 	if s.Store != nil {
 		if err := s.Store.Append(e); err != nil {
-			return err, nil
+			return liftOutcome{Store: err}
 		}
 	}
 	s.Revs.Lift(e.Subject)
 	a.Outcome, a.Durable = audit.Applied, s.Store != nil
-	return nil, s.appendAudit(a)
+	return liftOutcome{Audit: s.appendAudit(a)}
+}
+
+// liftOutcome is what recordLift did. Only Audit leaves the lift in force.
+type liftOutcome struct {
+	// NotBanned: the subject has no standing ban; nothing was written.
+	NotBanned bool
+	// Journal: the journal was already broken; nothing was written, because a
+	// lift gives an authority back and one with no record is the action the
+	// journal exists to keep (invariant 39).
+	Journal error
+	// Store: the store refused the lift, which lifted nothing.
+	Store error
+	// Audit: the lift is in force and its record is not kept.
+	Audit error
 }
 
 // CompactStore compacts the revocation store when it is due (revoke.Store.Due),

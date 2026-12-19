@@ -87,3 +87,46 @@ func TestAPassWhoseRemovalTheJournalRefusedSaysSo(t *testing.T) {
 		t.Fatalf("the pass does not say its removal is not recorded:\n%s", logs)
 	}
 }
+
+// A journal that is the store by another name (a hard link, which no spelling
+// of the path shows) refuses the start, and so does one its group can reach
+// only with a line that says so.
+func TestAJournalThatIsAHardLinkToTheStoreRefusesTheStart(t *testing.T) {
+	fileModeEnv(t)
+	captureLog(t)
+	dir := t.TempDir()
+	store := filepath.Join(dir, "revocations.ndjson")
+	if err := os.WriteFile(store, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "audit.ndjson")
+	if err := os.Link(store, journal); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VOUCHRYX_EVENTS_PATH", store)
+	t.Setenv("VOUCHRYX_AUDIT_PATH", journal)
+	srv, code, stderr := started(t, nil)
+	if srv != nil || code != 2 || !strings.Contains(stderr, "same file as VOUCHRYX_EVENTS_PATH") {
+		t.Fatalf("a journal that is the events file by a hard link: served=%v exit %d: %s", srv != nil, code, stderr)
+	}
+}
+
+func TestAJournalItsGroupCanReachStartsAndSaysSo(t *testing.T) {
+	fileModeEnv(t)
+	log := captureLog(t)
+	journal := filepath.Join(t.TempDir(), "audit.ndjson")
+	if err := os.WriteFile(journal, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(journal, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VOUCHRYX_AUDIT_PATH", journal)
+	srv, code, stderr := started(t, nil)
+	if srv == nil {
+		t.Fatalf("a journal of mode 660 refused the start: exit %d: %s", code, stderr)
+	}
+	if !strings.Contains(log.String(), "may be read or written by its group") {
+		t.Fatalf("the startup log does not say the group can reach the journal:\n%s", log)
+	}
+}
