@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-863-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-878-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -123,7 +123,7 @@ switch, different axis, and the second is the one an incident needs.
 | | |
 |---|---|
 | `POST /v1/token` | RFC 8693 exchange (`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`). Input: `subject_token` and `actor_token`, plus a `DPoP` header. Output: a short-lived JWT with nested `act` and `cnf.jkt`. Since 2026-09-24, the same route also runs Cross App Access's jwt-bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion=<ID-JAG>`, `client_secret_basic`); see "Cross App Access" below. And `grant_type=client_credentials`: an agent's own five-minute credential, for an agent enrolled in `VOUCHRYX_AGENTS`, with a mandatory `DPoP` header; see "An agent's own credential" below. |
-| `POST /v1/revoke` | By `jti` for one token, or by `subject` for every token naming that agent anywhere in its chain: at this door since 2026-09-17, and at the enforcement points from agent-stack-go#61 and tokenfuse#298 on. `actor` and `reason` are required. A `jti` revocation ends one token, not the ones already exchanged from it. With `"ban": true` (a `subject` only) it is also a ban: nothing names that party again until the ban is lifted. A scoped key (`key|rights|prefix` in `VOUCHRYX_REVOKE_KEYS`) does only the rights it names, for subjects under its prefix, never by `jti`; anything else is 403 (invariant 30). With `VOUCHRYX_AUDIT_PATH` set every request a valid key makes with a readable body is a line of the audit journal, applied or refused; a revocation the journal cannot take stays in force and answers `503` with `"revoked": true` beside the error (and `"banned": true` for a ban), and the same revocation repeated by the same actor for the same reason is held once, so a retry neither grows the list nor fills it. |
+| `POST /v1/revoke` | By `jti` for one token, or by `subject` for every token naming that agent anywhere in its chain: at this door since 2026-09-17, and at the enforcement points from agent-stack-go#61 and tokenfuse#298 on. `actor` and `reason` are required. A `jti` revocation ends one token, not the ones already exchanged from it. With `"ban": true` (a `subject` only) it is also a ban: nothing names that party again until the ban is lifted. A scoped key (`key|rights|prefix` in `VOUCHRYX_REVOKE_KEYS`) does only the rights it names, for subjects under its prefix, never by `jti`; anything else is 403 (invariant 30). A scoped key holds at most 1,000 live entries under its prefix and never the last 1,000 of the list; past that it is `503` with no `"revoked"` member, so nothing is in force. With `VOUCHRYX_AUDIT_PATH` set every request a valid key makes with a readable body is a line of the audit journal, applied or refused; a revocation the journal cannot take stays in force and answers `503` with `"revoked": true` beside the error (and `"banned": true` for a ban), and the same revocation repeated by the same actor for the same reason is held once, so a retry neither grows the list nor fills it. |
 | `POST /v1/revoke/lift` | Ends a ban. Same keys as `/v1/revoke`; `subject`, `actor` and `reason` required, and the subject must be banned. It never un-revokes: what the party held when it was banned stays revoked. With `VOUCHRYX_AUDIT_PATH` set it is a line of the audit journal before it is answered, and it is refused (`503`) while the journal takes no more lines; a lift whose own line was the first to fail is in force and says `"lifted": true` beside its `503`. |
 | `GET /v1/revocations` | What enforcement points poll, with no credential. Carries `as_of`, so an empty list and an unreachable service are not the same answer. Each entry carries only what a verifier needs to refuse a token: `jti`, `subject`, `issued_before`, `expires`. It does **not** carry the `actor` or the `reason` of the revocation: those stay in the operator's record (the audit journal, the event stream and the `VOUCHRYX_REVOCATIONS_PATH` store), so the public list does not say who revoked a token or why. |
 | `GET /v1/revocations.jws` | The same list, signed, for another site's vouchryx to read (CLAUDE.md invariant 37): a compact JWS, header `typ: vouchryx-revocations+jwt`, signed by this service's signing key, its body `iss`, `as_of` and the same four members per entry, with no credential. Never two different lists for one `as_of`. `503` while no key is certified. |
@@ -542,9 +542,10 @@ exactly one of two ways:
   `at+jwt` agent token (`client_id` its `sub`, no `act`), live at most five
   minutes, name a `cnf.jkt` equal to the key of this request's DPoP proof, and
   carry a `jti` of at most 256 printable characters, which is spent once per
-  peer, after the key matched and last before signing (a presenter without the
-  key can neither use a lifted token nor burn it, and a refused request leaves
-  the agent its token). It maps to an agent bound to that peer, never to one
+  peer, after the key matched and once the token is signed, before it is
+  answered (a presenter without the key can neither use a lifted token nor burn
+  it, and a refused request, a signing that failed included, leaves the agent
+  its token). It maps to an agent bound to that peer, never to one
   enrolled here by key or bound to another issuer. A peer that is also a
   trusted issuer refuses the start.
 
@@ -836,10 +837,10 @@ next action, as a failed write does.
 
 ## Testing
 
-629 tests. Tier T3: these are authorization decisions where a wrong answer is
+644 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 863 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 878 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -919,6 +920,18 @@ refusal logged under another reason, and the same for Cross App Access and the
 agent grant's workload assertion. The tests move the clock between the
 revocation and the exchange (0, 1, 29, 59 and 61 seconds), because a clock
 frozen across both let a rule that held for one second pass them.
+
+**A scoped revoke key's share of the list and the jti spends (invariants 30,
+18 and 34) are held by 19 named mutants, each killed by the test named beside
+it in `scripts/scope-quota-mutants.sh`**, which CI runs on every pull request
+the same way: the share not asked, off by one, or counting every subject,
+asked before a repeat is recognised, an empty prefix taken as no scope, the
+reserve for the other keys dropped or held against them too, the scoped bans
+let into the reserve, held to the live share or not capped under one prefix, a prefix at its bans logged as the hourly share, the revoke route or
+`recordRevocation` passing no scope, a full share answered as success, the
+ID-JAG's jti spent before the resource is selected, before the ban list is
+asked, before the token is signed, or never, and a peer's jti spent before the
+token is signed.
 
 **The revocation store (invariants 17 and 38) is held by 33 named mutants,
 each killed by the test named beside it in `scripts/store-mutants.sh`**, which
@@ -1098,6 +1111,7 @@ staticcheck ./...
 ./scripts/quarantine-mutants.sh
 ./scripts/store-mutants.sh
 ./scripts/audit-mutants.sh
+./scripts/scope-quota-mutants.sh
 ./scripts/every-list-change-is-audited.sh
 ./scripts/gates-have-teeth.sh    # needs a clean tree
 ```
@@ -1159,6 +1173,24 @@ How this version works, and where each claim was run.
   `VOUCHRYX_WORKLOAD_ISSUERS` with no `VOUCHRYX_PEER_REVOCATIONS` line refuses
   the start, naming both variables. `iss|unread` keeps the earlier behaviour
   and says so at every start.
+- **A scoped revoke key holds at most 1,000 live entries of the revocation
+  list under its prefix** (`revoke.MaxEntriesPerScope`), and all scoped keys
+  together never take the last 1,000 of its 10,000 entries, or of its standing
+  bans (`revoke.ReservedForUnscoped`). So a feed given a narrow key, or a leak
+  of that key, cannot fill the list the doors poll: past its share it is
+  answered 503 (`revocation_scope_full` in the log) while a key that can revoke
+  anybody, and this service's own removals and peer mirrors, still revoke.
+  Standing bans are not in the hourly share, since a ban never lapses: a feed
+  that bans leavers is held to 1,000 an hour. They are capped apart at 4,500
+  under one prefix (`revoke.MaxBansPerScope`, half of what the scoped keys
+  hold together), so one leaked scoped key cannot take every ban the others
+  could make; that cap does not lapse, and its refusal is
+  `revocation_scope_bans_full` in the log: lift bans, or use a bare key. The share is the
+  PREFIX's, counted from the list: two keys with one prefix share it, a
+  narrower scoped key under a broader prefix fills the broader one's share
+  too, and a bare key's revocations under the prefix count against it. A feed
+  that must revoke more than 1,000 people within an hour needs the constant
+  raised in code, or a bare key.
 - **The peer jti cache is in memory**, like the Cross App Access one: a restart
   forgets it, so a peer token presented before a restart can be presented once
   more after it, inside its five minutes, and only by the holder of the key it

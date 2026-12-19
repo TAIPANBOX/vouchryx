@@ -19,9 +19,11 @@ import (
 // the DPoP proof, if the request carries one (checked with the same
 // verifier and htu rule the token-exchange grant uses); the assertion's
 // presence; ID-JAG verification (internal/xaa.VerifyIDJAG, itself in a fixed
-// order: issuer and signature, typ, aud, client_id, exp/iat/jti freshness,
-// replay); resource selection; the mapped subject's and the client's own
-// revocation; scope narrowing; then issuance. Every non-success response
+// order: issuer and signature, typ, aud, client_id, exp/iat/jti freshness;
+// it spends nothing); resource selection; the mapped subject's and the
+// client's own revocation and ban; scope narrowing; signing; and last the
+// jti spent (ReplayCache.Spend), so a refusal anywhere before it leaves the
+// client its assertion; then the answer. Every non-success response
 // goes through refuse (invariant 11); a refusal after client authentication
 // also files a delegation_denied event under the client's agent, and before
 // it, the log only, because there is no established identity yet to file
@@ -85,7 +87,7 @@ func (s *Server) tokenJWTBearer(w http.ResponseWriter, r *http.Request) {
 		}
 		return issuer.Keys, true
 	}
-	result, err := xaa.VerifyIDJAG(assertion, s.Cfg.Issuer, client.ID, findIssuerKeys, s.Replay, now)
+	result, err := xaa.VerifyIDJAG(assertion, s.Cfg.Issuer, client.ID, findIssuerKeys, now)
 	if err != nil {
 		deny("invalid_grant", xaaReasonFor(err), map[string]any{"detail": err.Error()})
 		return
@@ -180,6 +182,15 @@ func (s *Server) tokenJWTBearer(w http.ResponseWriter, r *http.Request) {
 	}
 	signed, ok := s.signOrRefuse(w, "JWT", claims)
 	if !ok {
+		return
+	}
+	// The jti is spent last, once the token is signed and before it is
+	// answered (invariant 18): every refusal above, and a signing that failed,
+	// leaves the client its assertion. Two presentations racing past the
+	// checks still issue once, because Spend is one atomic step; the loser's
+	// signed token is dropped unanswered.
+	if err := s.Replay.Spend(result, now); err != nil {
+		deny("invalid_grant", xaaReasonFor(err), map[string]any{"detail": err.Error()})
 		return
 	}
 

@@ -218,6 +218,36 @@ Feature: An agent's own credential, and stopping an agent with one action
     When it is used to ban or revoke an agent, or a person under a look-alike domain
     Then each is refused, and the bare key beside it still bans the agent
 
+  # @test:TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys
+  Scenario: A scoped revoke key cannot fill the list everybody else revokes on
+    Given a revoke key scoped to people that has revoked as many people as its share allows
+    When it revokes one more, and then the operator's own key bans an agent
+    Then the scoped key is refused while the list has room, and the operator's ban goes through
+
+  # @test:TestAScopedKeysStandingBansAreNotCappedByItsShare
+  Scenario: A feed that bans leavers is not refused for good once it has banned a thousand
+    Given a revoke key scoped to people that bans as many people within an hour as its share allows
+    When the hour passes and it bans the next thousand, three times over
+    Then each round is taken, one more within the same hour is refused, and every earlier ban still stands
+
+  # @test:TestOnePrefixCannotTakeEveryScopedBan
+  Scenario: One scoped key cannot take every ban the other scoped keys could make
+    Given a revoke key scoped to people that has banned as many people as one prefix may, over many hours
+    When it bans one more, revokes one more, and another scoped key bans
+    Then its ban is refused, its revocation is taken, and the other key's ban is taken
+
+  # @test:TestARepeatedScopedRevocationAtTheShareIsNotRefused
+  Scenario: A scoped key at its share may repeat a revocation it already made
+    Given a revoke key scoped to people at its share
+    When it repeats one of its revocations, by the same actor for the same reason
+    Then the repeat is taken and the list does not grow
+
+  # @test:TestScopedKeysTogetherLeaveRoomForTheUnscoped
+  Scenario: Many scoped keys together still leave room for the keys that can revoke anybody
+    Given scoped keys that together hold the list up to its last reserved thousand
+    When another scoped key revokes, and an unscoped key revokes
+    Then the scoped key is refused and the unscoped one is taken until the list is full
+
   # @test:TestAScopedKeyWithoutLiftCannotLift
   Scenario: A scoped revoke key cannot end a ban it was not given the right to end
     Given a person banned with a key that may ban but not lift, and an agent banned with the bare key

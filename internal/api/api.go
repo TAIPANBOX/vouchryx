@@ -813,12 +813,25 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 		e.IssuedBefore = now.Unix()
 	}
 	rec.IssuedBefore, rec.Expires = e.IssuedBefore, e.Expires
-	listErr, storeErr, auditErr := s.recordRevocation(e, rec)
+	listErr, storeErr, auditErr := s.recordRevocation(e, rec, key)
+	if errors.Is(listErr, revoke.ErrScopeBansFull) {
+		// The prefix holds as many standing bans as it may, for good: only a
+		// lift, or a bare key, frees room, which the log says apart from the
+		// hourly share.
+		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_scope_bans_full", map[string]any{"detail": listErr.Error(), "key": keyActor})
+		return
+	}
+	if errors.Is(listErr, revoke.ErrScopeFull) {
+		// The key's own share is used up, the list is not: the operator's
+		// key can still revoke, and the log says which of the two it was.
+		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_scope_full", map[string]any{"detail": listErr.Error(), "key": keyActor})
+		return
+	}
 	if listErr != nil {
 		// A caller who cannot revoke because the list is full must be told
 		// something different from "your revocation is malformed": this is
 		// the operator's own list under load, not a bad request.
-		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_list_full", map[string]any{"detail": listErr.Error()})
+		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_list_full", map[string]any{"detail": listErr.Error(), "key": keyActor, "scoped": key.Scoped})
 		return
 	}
 	if auditErr != nil {

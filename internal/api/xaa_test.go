@@ -16,10 +16,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
+	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 	"github.com/TAIPANBOX/vouchryx/internal/xaa"
 )
 
@@ -489,5 +491,89 @@ func TestAnIdpAtItsOwnBoundIsRefusedAndSaysSo(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "assertion_replay_issuer_full") {
 		t.Fatalf("the operator's log does not name the per-IdP bound: %s", logs)
+	}
+}
+
+// An ID-JAG is spent only when a token is issued for it: a refusal after the
+// assertion verified (a resource off the set, a banned party) leaves the
+// client its assertion, which it may present again once the cause is fixed.
+func TestARefusedResourceDoesNotSpendTheIdJag(t *testing.T) {
+	s := newXAAStand(t)
+	assertion := s.mintIDJAG(t, map[string]any{"resource": nil})
+	w, body := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, url.Values{"resource": {"https://evil.example/mcp"}})
+	if w.Code == http.StatusOK || body["error"] != "invalid_target" {
+		t.Fatalf("a resource off the set: %d %v", w.Code, body)
+	}
+	w, body = s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, url.Values{"resource": {xaaResource}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("the same ID-JAG for a configured resource after a refusal: %d %v", w.Code, body)
+	}
+	if w, _ := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, url.Values{"resource": {xaaResource}}); w.Code == http.StatusOK {
+		t.Fatal("an ID-JAG was redeemed twice")
+	}
+}
+
+func TestARefusalForABannedPartyDoesNotSpendTheIdJag(t *testing.T) {
+	s := newXAAStand(t)
+	const agent = "agent://acme/console"
+	if err := s.srv.Revs.Add(revoke.Entry{Subject: agent, IssuedBefore: s.now.Add(-time.Hour).Unix(), Expires: s.now.Add(time.Hour).Unix(), Actor: "op", Reason: "hold", Ban: true}); err != nil {
+		t.Fatal(err)
+	}
+	assertion := s.mintIDJAG(t, nil)
+	if w, body := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil); w.Code == http.StatusOK {
+		t.Fatalf("a banned client's agent was issued a token: %v", body)
+	}
+	s.srv.Revs.Lift(agent)
+	if w, body := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil); w.Code != http.StatusOK {
+		t.Fatalf("the same ID-JAG after the ban was lifted: %d %v", w.Code, body)
+	}
+}
+
+// A signing that failed leaves the client its ID-JAG: the jti is spent only
+// once a token exists (invariant 18).
+func TestASigningThatFailedDoesNotSpendTheIdJag(t *testing.T) {
+	s := newXAAStand(t)
+	assertion := s.mintIDJAG(t, nil)
+	real := s.srv.Signer
+	s.srv.Signer = unreadySigner{}
+	if w, _ := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("with no certified key: %d, want 503", w.Code)
+	}
+	s.srv.Signer = real
+	if w, body := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil); w.Code != http.StatusOK {
+		t.Fatalf("the same ID-JAG once a key is certified: %d %v", w.Code, body)
+	}
+}
+
+// Many presentations of one ID-JAG at once issue exactly one token: the spend
+// is one atomic step even though it now follows the signing.
+func TestManyPresentationsOfOneIdJagAtOnceIssueOneToken(t *testing.T) {
+	s := newXAAStand(t)
+	assertion := s.mintIDJAG(t, nil)
+	const n = 64
+	codes := make(chan int, n)
+	var start sync.WaitGroup
+	start.Add(1)
+	var done sync.WaitGroup
+	for i := 0; i < n; i++ {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			w, _ := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil)
+			codes <- w.Code
+		}()
+	}
+	start.Done()
+	done.Wait()
+	close(codes)
+	ok := 0
+	for c := range codes {
+		if c == http.StatusOK {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d of %d presentations of one ID-JAG were issued a token, want 1", ok, n)
 	}
 }

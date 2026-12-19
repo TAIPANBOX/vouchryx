@@ -104,6 +104,8 @@ jobs:
         run: ./scripts/quarantine-mutants.sh
       - name: every clock mutant is killed by its named test (invariant 14)
         run: ./scripts/clock-mutants.sh
+      - name: every scope-quota and ID-JAG spend mutant is killed by its named test (invariants 18 and 30)
+        run: ./scripts/scope-quota-mutants.sh
 
   # The jti replay cache's per-issuer bound: each named mutant killed by its
   # named test (scripts/replay-bound-mutants.sh).

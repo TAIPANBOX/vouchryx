@@ -1,10 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/TAIPANBOX/vouchryx/internal/config"
+	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 )
 
 // Invariant 30: a scoped revoke key does only the rights it names, for the
@@ -129,5 +132,43 @@ func TestAScopedKeyDoesOnlyTheRightsItNames(t *testing.T) {
 	}
 	if w := a.revoke(t, banJSON(person), banOnlyKey); w.Code != http.StatusOK {
 		t.Errorf("the ban-only key's ban: %d", w.Code)
+	}
+}
+
+// A scoped key that has filled its share of the list is refused with 503, and
+// the operator's own key still revokes (the list's quota, revoke.MaxEntriesPerScope).
+func TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys(t *testing.T) {
+	a := scopedStand(t)
+	for i := 0; i < revoke.MaxEntriesPerScope; i++ {
+		if w := a.revoke(t, revokeJSON(fmt.Sprintf("user://acme.example/p%d", i)), bridgeKey); w.Code != http.StatusOK {
+			t.Fatalf("revocation %d inside the share: %d %s", i, w.Code, w.Body)
+		}
+	}
+	w := a.revoke(t, revokeJSON("user://acme.example/one-more"), bridgeKey)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("past the share: %d, want 503: %s", w.Code, w.Body)
+	}
+	if w := a.ban(t, triage); w.Code != http.StatusOK {
+		t.Fatalf("the operator's key after the feed filled its share: %d %s", w.Code, w.Body)
+	}
+}
+
+// A prefix that holds as many standing bans as it may refuses the next ban
+// with its own log reason, so an operator knows a lift or a bare key is the
+// way on, not an hour's wait.
+func TestAScopedKeyAtItsPrefixsBansIsToldApartFromTheHourlyShare(t *testing.T) {
+	a := scopedStand(t)
+	logs := captureLog(t)
+	for i := 0; i < revoke.MaxBansPerScope; i++ {
+		if err := a.srv.Revs.Add(revoke.Entry{Subject: fmt.Sprintf("user://acme.example/b%d", i), Expires: 1, Actor: "op", Reason: "left", Ban: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := a.revoke(t, banJSON("user://acme.example/one-more"), bridgeKey)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(logs.String(), "revocation_scope_bans_full") {
+		t.Fatalf("a ban past the prefix's bans: %d %s\n%s", w.Code, w.Body, logs)
+	}
+	if w := a.revoke(t, revokeJSON("user://acme.example/one-more"), bridgeKey); w.Code != http.StatusOK {
+		t.Fatalf("a plain revocation from the same key: %d %s", w.Code, w.Body)
 	}
 }

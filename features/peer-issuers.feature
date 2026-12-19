@@ -393,3 +393,9 @@ Feature: An agent at another site gets this site's token without the doors trust
     Given an audit journal is configured
     When a peer's list revokes an agent bound here
     Then the journal holds one line naming the peer as the actor, and a journal that refuses it leaves the mirror in force and says so
+
+  # @test:TestASigningThatFailedDoesNotSpendThePeerToken
+  Scenario: A peer token presented while no signing key is certified can be presented again
+    Given a peer site's bound agent token and no certified signing key here
+    When it is presented, a key is certified, and the same token is presented again with a fresh proof
+    Then the first is refused and the second is issued a token

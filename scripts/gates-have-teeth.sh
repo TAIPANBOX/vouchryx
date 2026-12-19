@@ -503,6 +503,22 @@ fault "clock mutants: a comment beside the mutated text" \
   pass ./scripts/clock-mutants.sh
 unset CLOCK_MUTANTS
 
+# The scoped key's share and the ID-JAG spend (invariants 18 and 30), the same
+# three cases. Q6 alone, one package.
+export SCOPE_MUTANTS=Q6
+fault "scope mutants: the named test stops checking what its mutant breaks" \
+  internal/revoke/scope_quota_test.go '		t.Fatalf("a scoped ban into the reserve: %v, want ErrListFull", err)' '		_ = err' \
+  fail ./scripts/scope-quota-mutants.sh
+
+fault "scope mutants: the mutated text moved, so the mutant measures nothing" \
+  internal/revoke/revoke.go 'prefix != "" && len(l.bans) >= MaxEntries-ReservedForUnscoped' 'prefix != "" && MaxEntries-ReservedForUnscoped <= len(l.bans)' \
+  fail ./scripts/scope-quota-mutants.sh
+
+fault "scope mutants: a comment beside the mutated text" \
+  internal/revoke/revoke.go '// entriesUnder counts the live entries' '// entriesUnder counts, by prefix, the live entries' \
+  pass ./scripts/scope-quota-mutants.sh
+unset SCOPE_MUTANTS
+
 # The revocation store's named mutants (invariants 17 and 38), the same three
 # cases: S19 alone, so each case runs one package's tests.
 export STORE_MUTANTS=S19
@@ -541,6 +557,11 @@ unset AUDIT_MUTANTS
 # variable of its own, no change left to judge, and a non-fault.
 fault "audit: a revocation changes the list and records nothing" \
   internal/api/store.go '	return nil, storeErr, s.appendAudit(a)' '	return nil, storeErr, nil' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: a mutator of the list taken as a method value" \
+  internal/api/store.go '		err = s.Revs.Add(e)' '		add := s.Revs.Add
+		err = add(e)' \
   fail ./scripts/every-list-change-is-audited.sh
 
 fault "audit: a lift changes the ban set and records nothing" \

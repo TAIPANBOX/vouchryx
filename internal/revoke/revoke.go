@@ -55,6 +55,7 @@ package revoke
 import (
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -163,6 +164,58 @@ const MaxEntries = 10_000
 // handed silent growth.
 var ErrListFull = errors.New("revocation list is at its ceiling")
 
+// MaxEntriesPerScope caps the live entries whose subject begins with one
+// scoped revoke key's prefix (invariant 30). ReservedForUnscoped is how many
+// of MaxEntries, and of the standing bans, the scoped keys together never
+// take, for the keys that can revoke anybody and for this service's own
+// revocations (an agent's removal, a peer's mirror).
+//
+// Without them a narrow key, the kind handed to an automated deprovisioning
+// feed so that its leak costs little, could fill the one list every
+// enforcement point polls, and from then on nobody could revoke anything, an
+// agent included, until an hour of entries lapsed.
+//
+// The share is the PREFIX's, counted from the list itself, so it needs no
+// state of its own and holds across a restart: every live entry under the
+// prefix counts, whoever wrote it (a bare key, a removal, a narrower scoped
+// key whose prefix lies under this one). Standing bans are not in the hourly
+// share, because a ban never lapses; a ban's revocation half is a live entry
+// and counts like any other, and the standing bans under one prefix meet
+// MaxBansPerScope and the reserve.
+//
+// MaxBansPerScope caps the standing bans under one prefix at half of what the
+// scoped keys may hold together, so one leaked scoped key cannot take every
+// ban the others could make. It is a lifetime ceiling, since bans never
+// lapse: past it a lift, or a bare key, is the way on, and the refusal says so
+// apart from the hourly share (ErrScopeBansFull).
+const (
+	MaxEntriesPerScope  = 1_000
+	ReservedForUnscoped = 1_000
+	MaxBansPerScope     = (MaxEntries - ReservedForUnscoped) / 2
+)
+
+// ErrScopeFull is returned by AddScoped when the key's prefix already holds
+// MaxEntriesPerScope live entries, or standing bans for a new ban.
+var ErrScopeFull = errors.New("the revoke key's scope holds as many live entries as it may")
+
+// ErrScopeBansFull is returned by AddScoped for a new ban when the prefix
+// already holds MaxBansPerScope standing bans.
+var ErrScopeBansFull = errors.New("the revoke key's scope holds as many standing bans as it may")
+
+// ErrNoScope is returned by AddScoped for an empty prefix.
+var ErrNoScope = errors.New("a scoped revocation names no prefix")
+
+// AddScoped is Add for a revocation a scoped key asked for: the same pruning
+// and the same repeat rule, and then the quota. prefix is the key's own; an
+// empty one is refused, because a scoped key without a prefix is a
+// configuration this service refuses at the start and must not meet here.
+func (l *List) AddScoped(e Entry, prefix string) error {
+	if prefix == "" {
+		return ErrNoScope
+	}
+	return l.add(e, prefix)
+}
+
 // Add records a revocation, pruning expired entries first so pressure that has
 // already lapsed cannot itself keep a fresh revocation out.
 //
@@ -174,7 +227,10 @@ var ErrListFull = errors.New("revocation list is at its ceiling")
 // A ban entry (e.Ban) also records the standing ban on its subject; one whose
 // revocation half has already expired (a ban restored from the store long
 // after it was made) records the ban and adds no list entry.
-func (l *List) Add(e Entry) error {
+func (l *List) Add(e Entry) error { return l.add(e, "") }
+
+// add is Add, with the quota of a scoped key when prefix is not empty.
+func (l *List) add(e Entry, prefix string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now().Unix()
@@ -189,8 +245,13 @@ func (l *List) Add(e Entry) error {
 	}
 	l.entries = kept
 	if e.Ban {
-		if _, standing := l.bans[e.Subject]; !standing && len(l.bans) >= MaxEntries {
-			return ErrListFull
+		if _, standing := l.bans[e.Subject]; !standing {
+			if len(l.bans) >= MaxEntries || prefix != "" && len(l.bans) >= MaxEntries-ReservedForUnscoped {
+				return ErrListFull
+			}
+			if prefix != "" && l.bansUnder(prefix) >= MaxBansPerScope {
+				return ErrScopeBansFull
+			}
 		}
 		if e.Expires <= now {
 			l.recordBan(e)
@@ -216,14 +277,39 @@ func (l *List) Add(e Entry) error {
 			return nil
 		}
 	}
-	if len(l.entries) >= MaxEntries {
+	if len(l.entries) >= MaxEntries || prefix != "" && len(l.entries) >= MaxEntries-ReservedForUnscoped {
 		return ErrListFull
+	}
+	if prefix != "" && l.entriesUnder(prefix) >= MaxEntriesPerScope {
+		return ErrScopeFull
 	}
 	l.entries = append(l.entries, e)
 	if e.Ban {
 		l.recordBan(e)
 	}
 	return nil
+}
+
+// entriesUnder counts the live entries whose subject begins with prefix.
+func (l *List) entriesUnder(prefix string) int {
+	n := 0
+	for _, x := range l.entries {
+		if strings.HasPrefix(x.Subject, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// bansUnder counts the standing bans whose subject begins with prefix.
+func (l *List) bansUnder(prefix string) int {
+	n := 0
+	for subject := range l.bans {
+		if strings.HasPrefix(subject, prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 // sameRevocation answers whether a and b revoke the same thing for the same

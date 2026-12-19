@@ -115,7 +115,7 @@ func TestAnIdJagFromATrustedIdpVerifies(t *testing.T) {
 	idp := genKey(t)
 	now := time.Now()
 	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, nil))
-	got, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now)
+	got, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now)
 	if err != nil {
 		t.Fatalf("a correct ID-JAG was refused: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestAnIdJagFromAnUntrustedIssuerIsRefused(t *testing.T) {
 	idp, other := genKey(t), genKey(t)
 	now := time.Now()
 	tok := mint(t, other, idjagHeader(nil), idjagClaims(now, map[string]any{"iss": "https://evil.example"}))
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrIssuerNotTrusted) {
+	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrIssuerNotTrusted) {
 		t.Fatalf("got %v, want ErrIssuerNotTrusted", err)
 	}
 }
@@ -137,7 +137,7 @@ func TestAnIdJagSignedByTheWrongKeyIsRefused(t *testing.T) {
 	idp, impostor := genKey(t), genKey(t)
 	now := time.Now()
 	tok := mint(t, impostor, idjagHeader(nil), idjagClaims(now, nil))
-	_, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now)
+	_, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now)
 	if err == nil {
 		t.Fatal("an ID-JAG signed by the wrong key verified")
 	}
@@ -149,7 +149,7 @@ func TestAnIdJagWithTheWrongTypIsRefusedAtThePackageLevel(t *testing.T) {
 	for name, typ := range map[string]any{"JWT": "JWT", "dpop": "dpop+jwt", "missing": nil} {
 		t.Run(name, func(t *testing.T) {
 			tok := mint(t, idp, idjagHeader(map[string]any{"typ": typ}), idjagClaims(now, nil))
-			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrWrongTyp) {
+			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrWrongTyp) {
 				t.Fatalf("typ %v: got %v, want ErrWrongTyp", typ, err)
 			}
 		})
@@ -160,7 +160,7 @@ func TestAnIdJagForAnotherAudienceIsRefusedAtThePackageLevel(t *testing.T) {
 	idp := genKey(t)
 	now := time.Now()
 	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"aud": "https://someone-else.example"}))
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrWrongAudience) {
+	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrWrongAudience) {
 		t.Fatalf("got %v, want ErrWrongAudience", err)
 	}
 }
@@ -171,7 +171,7 @@ func TestAnAudienceThatIsOnlyAPrefixMatchIsRefused(t *testing.T) {
 	idp := genKey(t)
 	now := time.Now()
 	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"aud": testOurIssuer + ".evil.example"}))
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrWrongAudience) {
+	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrWrongAudience) {
 		t.Fatalf("a prefix-matching audience was accepted: %v", err)
 	}
 }
@@ -180,7 +180,7 @@ func TestAnIdJagPresentedByAnotherClientIsRefusedAtThePackageLevel(t *testing.T)
 	idp := genKey(t)
 	now := time.Now()
 	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"client_id": "someone-else"}))
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrWrongClient) {
+	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrWrongClient) {
 		t.Fatalf("got %v, want ErrWrongClient", err)
 	}
 }
@@ -191,7 +191,7 @@ func TestAnIdJagMissingExpIatOrJtiIsRefused(t *testing.T) {
 	for _, missing := range []string{"exp", "iat", "jti"} {
 		t.Run(missing, func(t *testing.T) {
 			tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{missing: nil}))
-			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrMissingClaims) {
+			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrMissingClaims) {
 				t.Fatalf("missing %s: got %v, want ErrMissingClaims", missing, err)
 			}
 		})
@@ -213,7 +213,7 @@ func TestAnIdJagWithNoSubjectIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, over))
-			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrMissingClaims) {
+			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrMissingClaims) {
 				t.Fatalf("%s: got %v, want ErrMissingClaims", name, err)
 			}
 		})
@@ -233,7 +233,7 @@ func TestAnIdJagAddressedToTwoAudiencesIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"aud": aud}))
-			_, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now)
+			_, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now)
 			if name == "single-element array is still fine" {
 				if err != nil {
 					t.Fatalf("a single-element array naming only this service was refused: %v", err)
@@ -251,7 +251,7 @@ func TestAnIdJagWithIatTooFarInTheFutureIsRefused(t *testing.T) {
 	idp := genKey(t)
 	now := time.Now()
 	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"iat": now.Add(5 * time.Minute).Unix()}))
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrIatInFuture) {
+	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrIatInFuture) {
 		t.Fatalf("got %v, want ErrIatInFuture", err)
 	}
 }
@@ -260,7 +260,7 @@ func TestAnExpiredIdJagIsRefused(t *testing.T) {
 	idp := genKey(t)
 	now := time.Now()
 	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now.Add(-time.Hour), map[string]any{"exp": now.Add(-time.Minute).Unix()}))
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrExpired) {
+	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrExpired) {
 		t.Fatalf("got %v, want ErrExpired", err)
 	}
 }
@@ -269,12 +269,12 @@ func TestAnIdJagLivingLongerThanAnHourIsRefusedAtThePackageLevel(t *testing.T) {
 	idp := genKey(t)
 	now := time.Now()
 	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"exp": now.Add(time.Hour + time.Minute).Unix()}))
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrTooLongLived) {
+	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrTooLongLived) {
 		t.Fatalf("got %v, want ErrTooLongLived", err)
 	}
 	// Exactly one hour is still accepted: the cap is inclusive.
 	tok2 := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"exp": now.Add(time.Hour).Unix()}))
-	if _, err := VerifyIDJAG(tok2, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); err != nil {
+	if _, err := VerifyIDJAG(tok2, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); err != nil {
 		t.Fatalf("an assertion living exactly one hour was refused: %v", err)
 	}
 }
@@ -284,11 +284,28 @@ func TestAReplayedIdJagIsRefusedAtThePackageLevel(t *testing.T) {
 	now := time.Now()
 	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, nil))
 	replay := NewReplayCache()
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), replay, now); err != nil {
+	a, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now)
+	if err != nil {
 		t.Fatalf("the first presentation was refused: %v", err)
 	}
-	if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), replay, now); !errors.Is(err, ErrReplayed) {
+	if err := replay.Spend(a, now); err != nil {
+		t.Fatalf("the first spend was refused: %v", err)
+	}
+	if err := replay.Spend(a, now); !errors.Is(err, ErrReplayed) {
 		t.Fatalf("got %v, want ErrReplayed", err)
+	}
+}
+
+// Verifying spends nothing: the grant spends last, so a refusal after the
+// assertion verified leaves it to the client (invariant 18).
+func TestVerifyingAnIdJagDoesNotSpendIt(t *testing.T) {
+	idp := genKey(t)
+	now := time.Now()
+	tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, nil))
+	for i := 0; i < 2; i++ {
+		if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); err != nil {
+			t.Fatalf("verification %d: %v", i, err)
+		}
 	}
 }
 
@@ -314,7 +331,7 @@ func TestHostileAssertionsAreRefusedNeverPanic(t *testing.T) {
 					t.Fatalf("VerifyIDJAG panicked on %q: %v", name, r)
 				}
 			}()
-			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, find, NewReplayCache(), now); err == nil {
+			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, find, now); err == nil {
 				t.Fatalf("hostile input %q verified", name)
 			}
 		})
@@ -338,7 +355,7 @@ func TestAnIdJagWithAnUnusableJTIIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"jti": jti}))
-			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); !errors.Is(err, ErrBadJTI) {
+			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); !errors.Is(err, ErrBadJTI) {
 				t.Fatalf("%s: got %v, want ErrBadJTI", name, err)
 			}
 		})
@@ -346,7 +363,7 @@ func TestAnIdJagWithAnUnusableJTIIsRefused(t *testing.T) {
 	for name, jti := range map[string]string{"256 bytes": strings.Repeat("j", 256), "one byte": "j", "a UUID": "3f2b8c1e-7a44-4d0e-9a51-0c6d2b7e9f13", "all printable": "!~"} {
 		t.Run("ok "+name, func(t *testing.T) {
 			tok := mint(t, idp, idjagHeader(nil), idjagClaims(now, map[string]any{"jti": jti}))
-			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), NewReplayCache(), now); err != nil {
+			if _, err := VerifyIDJAG(tok, testOurIssuer, testClientID, findFor(testIdpIss, idp), now); err != nil {
 				t.Fatalf("%s was refused: %v", name, err)
 			}
 		})

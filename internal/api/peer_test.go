@@ -451,3 +451,20 @@ func TestAFullPeerCacheStillRefusesEveryPeerUnderItsOwnReason(t *testing.T) {
 		t.Fatalf("the operator's log does not name the whole-cache bound alone: %s", log)
 	}
 }
+
+// A peer token is spent only once a token exists: a signing that failed (no
+// certified key, the publish-ahead after a keyryx-mode restart) leaves the
+// holder its five-minute token (invariant 34).
+func TestASigningThatFailedDoesNotSpendThePeerToken(t *testing.T) {
+	p := newPeerStand(t, false)
+	tok := p.peerToken(t, "forge-jti-sign", nil, nil)
+	real := p.srv.Signer
+	p.srv.Signer = unreadySigner{}
+	if w, _ := p.present(t, tok, p.holder, "pp-s1"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("with no certified key: %d, want 503", w.Code)
+	}
+	p.srv.Signer = real
+	if w, body := p.present(t, tok, p.holder, "pp-s2"); w.Code != http.StatusOK {
+		t.Fatalf("the same peer token once a key is certified: %d %s\nlog: %s", w.Code, body, p.logs)
+	}
+}

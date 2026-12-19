@@ -152,9 +152,16 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		"org":       agent.Org,
 		"auth_src":  agent.AuthSource(),
 	}
-	// A peer's jti is spent here, last before signing and only after its key
-	// matched: a refusal before this point (a ban, an audience off the list)
-	// leaves the holder its token, and a retry is never filed as a replay.
+	signed, ok := s.signOrRefuse(w, "at+jwt", claims)
+	if !ok {
+		return
+	}
+	// A peer's jti is spent here, once the token is signed and before it is
+	// answered, and only after its key matched: a refusal before this point (a
+	// ban, an audience off the list, a signing that failed) leaves the holder
+	// its token, and a retry is never filed as a replay. Two presentations
+	// racing past the checks still issue once; the loser's signed token is
+	// dropped unanswered.
 	if cred.peer != nil {
 		if err := s.PeerReplay.CheckAndRemember(cred.peer.Issuer, cred.peer.JTI, cred.peer.Expires, now); err != nil {
 			reason := "peer_assertion_replayed"
@@ -167,10 +174,6 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 			deny("invalid_grant", reason, map[string]any{"assertion_iss": cred.peer.Issuer, "assertion_jti": cred.peer.JTI})
 			return
 		}
-	}
-	signed, ok := s.signOrRefuse(w, "at+jwt", claims)
-	if !ok {
-		return
 	}
 	issued := map[string]any{
 		"grant":      ClientCredentialsGrantType,
