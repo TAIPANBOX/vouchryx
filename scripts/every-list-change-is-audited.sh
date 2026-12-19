@@ -37,7 +37,10 @@ if not any(p.parts[:2] == ("internal", "api") for p in SRCS):
     print("no non-test .go file exists under internal/api, so this gate measured nothing.")
     sys.exit(1)
 
-mutator = re.compile(r"\.Revs\.(Add|Lift)\(")
+mutator = re.compile(r"\.Revs\.(Add|AddScoped|Lift)\(")
+# A mutator taken as a method value (`add := s.Revs.Add`) changes the list
+# through a name this gate cannot follow, so it is refused like an alias.
+methodValue = re.compile(r"\.Revs\.(Add|AddScoped|Lift)\b(?!\s*\()")
 # Every use of the list but a method call on it, and but the one assignment
 # that gives a server its list.
 escape = re.compile(r"\.Revs\b(?!\s*\.)(?!\s*=[^=])")
@@ -57,6 +60,9 @@ for src in SRCS:
         if escape.search(code):
             bad.append(f"{src}:{i}: {current['name']} takes the revocation list into a variable of its own "
                        "or hands it on, so a change made through it cannot be judged here")
+        if methodValue.search(code):
+            bad.append(f"{src}:{i}: {current['name']} takes a mutator of the revocation list as a method value, "
+                       "so a change made through it cannot be judged here")
         if ".storeMu.Lock()" in code and current["lock"] is None:
             current["lock"] = i
         if mutator.search(code):

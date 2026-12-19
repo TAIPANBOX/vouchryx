@@ -76,7 +76,7 @@ M = [
   "s.recordRevocation(e, rec, key)", "s.recordRevocation(e, rec, config.RevokeKey{})",
   API, DOOR),
  ("Q10", "recordRevocation ignores the key's scope", S,
-  "\tif key.Scoped {\n\t\tadd = func", "\tif false {\n\t\tadd = func",
+  "\tif key.Scoped {\n\t\terr = s.Revs.AddScoped", "\tif false {\n\t\terr = s.Revs.AddScoped",
   API, DOOR),
  ("Q11", "a full share is answered as success", A,
   "\t\trefused(http.StatusServiceUnavailable, \"temporarily_unavailable\", \"revocation_scope_full\"",

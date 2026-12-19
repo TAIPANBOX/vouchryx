@@ -559,6 +559,11 @@ fault "audit: a revocation changes the list and records nothing" \
   internal/api/store.go '	return nil, storeErr, s.appendAudit(a)' '	return nil, storeErr, nil' \
   fail ./scripts/every-list-change-is-audited.sh
 
+fault "audit: a mutator of the list taken as a method value" \
+  internal/api/store.go '		err = s.Revs.Add(e)' '		add := s.Revs.Add
+		err = add(e)' \
+  fail ./scripts/every-list-change-is-audited.sh
+
 fault "audit: a lift changes the ban set and records nothing" \
   internal/api/store.go '	return liftOutcome{Audit: s.appendAudit(a)}' '	return liftOutcome{}' \
   fail ./scripts/every-list-change-is-audited.sh

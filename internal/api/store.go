@@ -80,11 +80,13 @@ type StoreCompaction struct {
 func (s *Server) recordRevocation(e revoke.Entry, a audit.Record, key config.RevokeKey) (listErr, storeErr, auditErr error) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
-	add := s.Revs.Add
+	var err error
 	if key.Scoped {
-		add = func(e revoke.Entry) error { return s.Revs.AddScoped(e, key.Prefix) }
+		err = s.Revs.AddScoped(e, key.Prefix)
+	} else {
+		err = s.Revs.Add(e)
 	}
-	if err := add(e); err != nil {
+	if err != nil {
 		return err, nil, nil
 	}
 	if s.Store != nil {
