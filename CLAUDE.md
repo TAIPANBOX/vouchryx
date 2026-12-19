@@ -517,13 +517,21 @@ not a convenience.
     subject mapping below as `""`, which maps every sub-less assertion from
     the same issuer onto one shared phantom principal), `iat` not more than
     60 seconds in the future, `exp` not past, `exp` at most one hour after
-    `iat`; the `jti` not seen before for that issuer (a bounded in-memory
-    cache, pruned at `exp`, each identity provider holding at most 10,000
-    entries of its 50,000, `assertion_replay_issuer_full` in the log, the same
-    bounds and type as invariant 34's peer cache); the resource, in `VOUCHRYX_RESOURCES` and equal
+    `iat`; the resource, in `VOUCHRYX_RESOURCES` and equal
     to the request's own `resource` parameter when both are given; the
     mapped subject's and the client's own agent identity, not revoked
-    (`RevokedAny`, invariant 14's rule, applied here). Every non-success
+    (`RevokedAny`, invariant 14's rule, applied here) and not banned; and,
+    last, once the token is signed and before it is answered, the `jti` not
+    seen before for that issuer (a bounded in-memory cache, pruned at `exp`,
+    each identity provider holding at most 10,000 entries of its 50,000,
+    `assertion_replay_issuer_full` in the log, the same bounds and type as
+    invariant 34's peer cache). `xaa.VerifyIDJAG` spends nothing; the grant
+    spends with `ReplayCache.Spend`, so a refusal after the assertion verified
+    (a resource off the set, a revoked or banned party, a signing that failed)
+    leaves the client its assertion to present again once the cause is fixed,
+    and only an authenticated client presenting an assertion naming it can
+    spend one. `@claude 2026-12-19`: moved from before the resource check,
+    where every refused redemption burned the assertion. Every non-success
     answer is `invalid_client` (with a `WWW-Authenticate: Basic` header),
     `invalid_grant`, `invalid_target`, `unauthorized_client` or
     `invalid_request`, never which check failed; the detail goes to the log
@@ -561,7 +569,12 @@ not a convenience.
     `TestHostileAssertionsAreRefusedNeverPanic`,
     `TestTwoIdpSubjectsNeverMapToOnePrincipal` (the `x-41`/`A` pair and a
     2,000-draw seeded sweep asserting no two distinct inputs share an
-    output); mutants: `typ` unchecked, `aud` compared by prefix rather than
+    output),
+    `TestARefusedResourceDoesNotSpendTheIdJag`,
+    `TestARefusalForABannedPartyDoesNotSpendTheIdJag` (`internal/api`) and
+    `TestVerifyingAnIdJagDoesNotSpendIt` (`internal/xaa`), the first two red
+    first; the spend's own mutants are X1 to X3 of
+    `scripts/scope-quota-mutants.sh`, run by CI on every pull request; mutants: `typ` unchecked, `aud` compared by prefix rather than
     exactly, `aud` array accepted when it merely CONTAINS the issuer rather
     than naming only it, `client_id` unchecked, `sub` unchecked, the replay
     cache skipped, the resource set skipped, the revocation check skipped,
@@ -1025,6 +1038,35 @@ not a convenience.
     naming the entry's position and never its key: a scope misread would hand a
     key more than it was given. `@claude 2026-11-12`, the syntax, the right names
     and the refusal names are this repository's reading.
+
+    **A scoped key holds a share of the list, not the list.** `@claude
+    2026-12-19`: the design is this repository's, confirmed for 1.0 by the
+    1.0 decision on what this invariant already froze. The revocation list
+    every door polls holds at most `revoke.MaxEntries` (10,000), and until
+    this change a scoped key could take all of them, so a leak of the narrow
+    key handed to a feed, the case the scope exists for, stopped every key and
+    every removal from revoking for up to an hour. Now a scoped key's
+    revocation goes through `revoke.List.AddScoped` with the key's prefix:
+    the live entries whose subject begins with that prefix are at most
+    `revoke.MaxEntriesPerScope` (1,000), the standing bans under it the same,
+    and no scoped revocation is taken once the list holds `MaxEntries -
+    revoke.ReservedForUnscoped` (9,000) entries or bans. Past its share the
+    answer is 503 `temporarily_unavailable`, `revocation_scope_full` in the
+    log through `refuse`; past the reserve it is `revocation_list_full` as
+    before. A repeat of a revocation the list holds (invariant 39) is taken
+    whatever the share, because it adds nothing. The quota is counted from the
+    list by prefix, so it needs no state of its own and holds across a
+    restart; keys with one prefix share one quota. A bare key, an agent's
+    removal (invariant 35) and a peer's mirror (invariant 37) are held to
+    `MaxEntries` alone.
+    *(tests: `TestAScopedKeyHoldsAtMostItsShareOfTheList`,
+    `TestARepeatedScopedRevocationAtTheShareIsNotRefused`,
+    `TestScopedKeysTogetherLeaveRoomForTheUnscoped`,
+    `TestAScopedBanCountsAgainstItsShare`, `TestAScopedAddWithNoPrefixIsRefused`
+    (`internal/revoke`), `TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys`
+    (`internal/api`), all red first over a scaffold; mutants Q1 to Q11 of
+    `scripts/scope-quota-mutants.sh`, run by CI on every pull request, with
+    three teeth cases. Scenarios: `features/agent-credentials.feature`)*
     *(gate: `scripts/every-revoke-asks-its-scope.sh`, which discovers every
     function under `internal/api` that calls `.authorizeRevoke(` and requires a
     `.Refusal(` call on a later line of the same function, outside a comment; five

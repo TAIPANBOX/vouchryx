@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-863-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-872-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -836,10 +836,10 @@ next action, as a failed write does.
 
 ## Testing
 
-629 tests. Tier T3: these are authorization decisions where a wrong answer is
+638 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 863 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 872 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -919,6 +919,16 @@ refusal logged under another reason, and the same for Cross App Access and the
 agent grant's workload assertion. The tests move the clock between the
 revocation and the exchange (0, 1, 29, 59 and 61 seconds), because a clock
 frozen across both let a rule that held for one second pass them.
+
+**A scoped revoke key's share of the list and the ID-JAG spend (invariants 30
+and 18) are held by 14 named mutants, each killed by the test named beside it
+in `scripts/scope-quota-mutants.sh`**, which CI runs on every pull request the
+same way: the share not asked, off by one, counting every subject, the bans
+left out of it, asked before a repeat is recognised, an empty prefix taken as
+no scope, the reserve for the other keys dropped or held against them too, the
+revoke route or `recordRevocation` passing no scope, a full share answered as
+success, and the jti spent before the resource is selected, before the ban
+list is asked, or never.
 
 **The revocation store (invariants 17 and 38) is held by 33 named mutants,
 each killed by the test named beside it in `scripts/store-mutants.sh`**, which
@@ -1098,6 +1108,7 @@ staticcheck ./...
 ./scripts/quarantine-mutants.sh
 ./scripts/store-mutants.sh
 ./scripts/audit-mutants.sh
+./scripts/scope-quota-mutants.sh
 ./scripts/every-list-change-is-audited.sh
 ./scripts/gates-have-teeth.sh    # needs a clean tree
 ```
@@ -1159,6 +1170,15 @@ How this version works, and where each claim was run.
   `VOUCHRYX_WORKLOAD_ISSUERS` with no `VOUCHRYX_PEER_REVOCATIONS` line refuses
   the start, naming both variables. `iss|unread` keeps the earlier behaviour
   and says so at every start.
+- **A scoped revoke key holds at most 1,000 live entries of the revocation
+  list, and 1,000 standing bans, under its prefix** (`revoke.MaxEntriesPerScope`),
+  and all scoped keys together never take the last 1,000 of its 10,000
+  (`revoke.ReservedForUnscoped`). So a feed given a narrow key, or a leak of
+  that key, cannot fill the list the doors poll: past its share it is answered
+  503 (`revocation_scope_full` in the log) while a key that can revoke anybody,
+  and this service's own removals and peer mirrors, still revoke. Keys with the
+  same prefix share one share. A deprovisioning feed that must revoke more than
+  1,000 people within an hour needs the constant raised in code, or a bare key.
 - **The peer jti cache is in memory**, like the Cross App Access one: a restart
   forgets it, so a peer token presented before a restart can be presented once
   more after it, inside its five minutes, and only by the holder of the key it

@@ -85,7 +85,7 @@ func (s *Server) tokenJWTBearer(w http.ResponseWriter, r *http.Request) {
 		}
 		return issuer.Keys, true
 	}
-	result, err := xaa.VerifyIDJAG(assertion, s.Cfg.Issuer, client.ID, findIssuerKeys, s.Replay, now)
+	result, err := xaa.VerifyIDJAG(assertion, s.Cfg.Issuer, client.ID, findIssuerKeys, now)
 	if err != nil {
 		deny("invalid_grant", xaaReasonFor(err), map[string]any{"detail": err.Error()})
 		return
@@ -180,6 +180,15 @@ func (s *Server) tokenJWTBearer(w http.ResponseWriter, r *http.Request) {
 	}
 	signed, ok := s.signOrRefuse(w, "JWT", claims)
 	if !ok {
+		return
+	}
+	// The jti is spent last, once the token is signed and before it is
+	// answered (invariant 18): every refusal above, and a signing that failed,
+	// leaves the client its assertion. Two presentations racing past the
+	// checks still issue once, because Spend is one atomic step; the loser's
+	// signed token is dropped unanswered.
+	if err := s.Replay.Spend(result, now); err != nil {
+		deny("invalid_grant", xaaReasonFor(err), map[string]any{"detail": err.Error()})
 		return
 	}
 

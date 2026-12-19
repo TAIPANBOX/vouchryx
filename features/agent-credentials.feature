@@ -218,6 +218,18 @@ Feature: An agent's own credential, and stopping an agent with one action
     When it is used to ban or revoke an agent, or a person under a look-alike domain
     Then each is refused, and the bare key beside it still bans the agent
 
+  # @test:TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys
+  Scenario: A scoped revoke key cannot fill the list everybody else revokes on
+    Given a revoke key scoped to people that has revoked as many people as its share allows
+    When it revokes one more, and then the operator's own key bans an agent
+    Then the scoped key is refused while the list has room, and the operator's ban goes through
+
+  # @test:TestScopedKeysTogetherLeaveRoomForTheUnscoped
+  Scenario: Many scoped keys together still leave room for the keys that can revoke anybody
+    Given scoped keys that together hold the list up to its last reserved thousand
+    When another scoped key revokes, and an unscoped key revokes
+    Then the scoped key is refused and the unscoped one is taken until the list is full
+
   # @test:TestAScopedKeyWithoutLiftCannotLift
   Scenario: A scoped revoke key cannot end a ban it was not given the right to end
     Given a person banned with a key that may ban but not lift, and an agent banned with the bare key

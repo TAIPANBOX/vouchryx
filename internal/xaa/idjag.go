@@ -66,7 +66,14 @@ type FindIssuerFunc func(iss string) (delegation.Set, bool)
 // and the signature checked before anything the header or the claims say is
 // trusted, because a forged assertion should cost as little verification
 // work as possible to refuse.
-func VerifyIDJAG(assertion, expectedAud, clientID string, find FindIssuerFunc, replay *ReplayCache, now time.Time) (Assertion, error) {
+//
+// It does not spend the jti. The caller spends it with ReplayCache.Spend as
+// the last step before it issues, so a refusal after this check (a resource
+// off the set, a revoked or banned party) leaves the client its assertion,
+// which it may present again once the cause is fixed. Only an authenticated
+// client reaches this, with an assertion naming it, so nobody else can spend
+// or burn one.
+func VerifyIDJAG(assertion, expectedAud, clientID string, find FindIssuerFunc, now time.Time) (Assertion, error) {
 	iss, err := peekIssuer(assertion)
 	if err != nil {
 		return Assertion{}, err
@@ -138,10 +145,6 @@ func VerifyIDJAG(assertion, expectedAud, clientID string, find FindIssuerFunc, r
 	if exp-iat > int64(MaxLifetime/time.Second) {
 		return Assertion{}, ErrTooLongLived
 	}
-	if err := replay.CheckAndRemember(iss, jti, time.Unix(exp, 0), now); err != nil {
-		return Assertion{}, err
-	}
-
 	resource, _ := claims["resource"].(string)
 	scope, _ := claims["scope"].(string)
 	return Assertion{

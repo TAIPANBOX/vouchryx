@@ -72,10 +72,19 @@ type StoreCompaction struct {
 // which e is in force here and not on disk (invariant 17); auditErr is the
 // journal's, after which e is in force and the record of it is not kept
 // (invariant 39).
-func (s *Server) recordRevocation(e revoke.Entry, a audit.Record) (listErr, storeErr, auditErr error) {
+//
+// scope is the prefix of the scoped revoke key that asked (invariant 30), or
+// empty for a key that can revoke anybody and for this service's own
+// revocations; a scoped one is held to its share of the list
+// (revoke.MaxEntriesPerScope).
+func (s *Server) recordRevocation(e revoke.Entry, a audit.Record, scope string) (listErr, storeErr, auditErr error) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
-	if err := s.Revs.Add(e); err != nil {
+	add := s.Revs.Add
+	if scope != "" {
+		add = func(e revoke.Entry) error { return s.Revs.AddScoped(e, scope) }
+	}
+	if err := add(e); err != nil {
 		return err, nil, nil
 	}
 	if s.Store != nil {

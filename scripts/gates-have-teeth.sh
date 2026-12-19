@@ -503,6 +503,22 @@ fault "clock mutants: a comment beside the mutated text" \
   pass ./scripts/clock-mutants.sh
 unset CLOCK_MUTANTS
 
+# The scoped key's share and the ID-JAG spend (invariants 18 and 30), the same
+# three cases. Q6 alone, one package.
+export SCOPE_MUTANTS=Q6
+fault "scope mutants: the named test stops checking what its mutant breaks" \
+  internal/revoke/scope_quota_test.go '		t.Fatalf("a ban past the scope'"'"'s share of standing bans: %v, want ErrScopeFull", err)' '		_ = err' \
+  fail ./scripts/scope-quota-mutants.sh
+
+fault "scope mutants: the mutated text moved, so the mutant measures nothing" \
+  internal/revoke/revoke.go 'if prefix != "" && l.bansUnder(prefix) >= MaxEntriesPerScope {' 'if prefix != "" && MaxEntriesPerScope <= l.bansUnder(prefix) {' \
+  fail ./scripts/scope-quota-mutants.sh
+
+fault "scope mutants: a comment beside the mutated text" \
+  internal/revoke/revoke.go '// bansUnder counts the standing bans' '// bansUnder counts, by prefix, the standing bans' \
+  pass ./scripts/scope-quota-mutants.sh
+unset SCOPE_MUTANTS
+
 # The revocation store's named mutants (invariants 17 and 38), the same three
 # cases: S19 alone, so each case runs one package's tests.
 export STORE_MUTANTS=S19
