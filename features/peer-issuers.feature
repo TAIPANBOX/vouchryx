@@ -262,7 +262,7 @@ Feature: An agent at another site gets this site's token without the doors trust
     When the peer names that agent at a hundred moments in one list, then revokes it again every second
     Then this site's list holds one mirror of the agent, the latest, and the operator's revocation beside it
 
-  # @test:TestRaiseReplacesOnlyAnEntryItCoversWhole
+  # @test:TestARepeatedMirrorIsHeldOnceAndReplacesNothingElse
   Scenario: A later mirror takes the place of only the earlier one it covers
     Given the list holds a party's mirror, an operator's revocation of it, a ban and token entries
     When the same peer mirrors the party again at a later moment

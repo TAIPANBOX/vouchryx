@@ -532,14 +532,6 @@ fault "audit: an agent's removal changes the list and records nothing" \
   internal/api/quarantine.go '	if err := s.appendAudit(audit.Record{' '	if err := s.skipAudit(audit.Record{' \
   fail ./scripts/every-list-change-is-audited.sh
 
-fault "audit: a peer's mirror changes the list and records nothing" \
-  internal/api/store.go "	auditErr = s.appendAudit(a) // the mirror's line" '	auditErr = nil' \
-  fail ./scripts/every-list-change-is-audited.sh
-
-fault "audit: a peer's mirror changes the list outside storeMu" \
-  internal/api/store.go $'\ts.storeMu.Lock()\n\tdefer s.storeMu.Unlock()\n\tif err := s.Revs.Raise(e); err != nil {' $'\tif err := s.Revs.Raise(e); err != nil {' \
-  fail ./scripts/every-list-change-is-audited.sh
-
 fault "audit: the record survives only as a comment" \
   internal/api/store.go '	return nil, storeErr, s.appendAudit(a)' '	return nil, storeErr, nil // s.appendAudit(a)' \
   fail ./scripts/every-list-change-is-audited.sh

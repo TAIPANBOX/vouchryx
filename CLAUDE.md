@@ -1667,7 +1667,8 @@ not a convenience.
     no moment, is the token's revocation and is not mirrored. The mirror's list
     and store, and its line of the audit journal (action `peer_revoked`,
     actor `vouchryx:peer:<iss>`, invariant 39), are one step under
-    `Server.storeMu` (`recordMirror`, invariant 17),
+    `Server.storeMu` (`recordRevocation`, the path an operator's revocation
+    takes, invariant 17),
     expiring after `config.MaxTTL`, actor `vouchryx:peer:<iss>` and a reason
     (invariant 6), list before store (invariant 17), with a
     `delegation_revoked` event saying `revoked_by: peer:<iss>`. A peer's `jti`
@@ -1678,9 +1679,11 @@ not a convenience.
     refuse a token the agent held at or before that moment (`mirror_pending`,
     `invalid_grant`, through `refuse`), the rule invariant 35 gives a removal,
     because the list does not refuse it yet and a delegation minted from it now
-    would be dated after the mirror. A mirror goes on the list through `revoke.List.Raise`,
-    which puts it in place of the earlier mirror of the same agent by the same
-    peer that it covers whole, so however often a peer revokes its agent again,
+    would be dated after the mirror. A mirror goes on the list through
+    `revoke.List.Add`, which holds the same revocation by the same actor for
+    the same reason once, as the entry that covers both (invariant 39), so it
+    takes the place of the earlier mirror of the same agent by the same peer,
+    and however often a peer revokes its agent again,
     or at however many moments one list names it, this site's list holds one
     mirror per agent and the peer cannot fill the list this site's operators
     revoke on; an operator's revocation, a ban and a token's entry are never
@@ -1709,7 +1712,7 @@ not a convenience.
     `TestAnIdJagForAnAgentWithAPendingMirrorIsRefused`,
     `TestAPendingMirrorOlderThanTheLongestTokenIsGivenUp`,
     `TestAPeerMirrorIsInTheAuditJournal`
-    (`internal/api`); `TestRaiseReplacesOnlyAnEntryItCoversWhole`
+    (`internal/api`); `TestARepeatedMirrorIsHeldOnceAndReplacesNothingElse`
     (`internal/revoke`); `TestWhatIsRememberedOfAPeerIsBoundedByOneList`,
     `TestOneSubjectAtManyMomentsIsHandedOnOnceAtTheLatest`,
     `TestATokensEntryNamingItsSubjectIsNotHandedOnAsTheSubjects`,
@@ -1870,12 +1873,11 @@ not a convenience.
     operator's (README Limits).
     *(gate: `scripts/every-list-change-is-audited.sh`, which discovers every
     function in a non-test file under `cmd` and `internal` that calls
-    `.Revs.Add(`, `.Revs.Raise(` or `.Revs.Lift(` and requires `.appendAudit(` on a later line
+    `.Revs.Add(` or `.Revs.Lift(` and requires `.appendAudit(` on a later line
     of the same function outside a comment and `.storeMu.Lock()` on an earlier
     one, and refuses the list used any way but a method call on it (taken into
-    a variable of its own, handed to another function, returned); twelve cases in
-    `gates-have-teeth.sh` (one per function, a peer's mirror unrecorded and
-    outside `storeMu`, a record left only in a comment,
+    a variable of its own, handed to another function, returned); ten cases in
+    `gates-have-teeth.sh` (one per function, a record left only in a comment,
     a change outside `storeMu`, an alias, the list handed on, a change from
     another package, nothing left to judge, a non-fault). Mutants:
     `scripts/audit-mutants.sh`, A1 to A59, each planted alone and required to

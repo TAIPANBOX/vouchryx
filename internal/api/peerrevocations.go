@@ -310,9 +310,11 @@ func (s *Server) mirrorOne(iss, id string, at time.Time, out *PeerListPass) erro
 		Actor:        PeerActor(iss),
 		Reason:       PeerReason,
 	}
-	// One step against a compaction (invariant 17), and Raise, not Add, so a
+	// One step against a compaction (invariant 17), and with its audit line
+	// (invariant 39). List.Add holds the same revocation by the same actor for
+	// the same reason once, as the entry that covers both, so a
 	// peer revoking its agent again and again cannot fill this site's list.
-	listErr, storeErr, auditErr := s.recordMirror(e, audit.Record{
+	listErr, storeErr, auditErr := s.recordRevocation(e, audit.Record{
 		Action: audit.ActionPeerRevoked, Subject: id, Actor: e.Actor, Reason: e.Reason,
 		IssuedBefore: e.IssuedBefore, Expires: e.Expires,
 	})

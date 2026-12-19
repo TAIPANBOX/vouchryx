@@ -313,76 +313,42 @@ func TestAFullListStillTakesARepeatOfWhatItHolds(t *testing.T) {
 	}
 }
 
-// Raise keeps one entry where a writer revokes the same party again and
-// again (invariant 37), and replaces only an entry the new one covers whole.
-func TestRaiseReplacesOnlyAnEntryItCoversWhole(t *testing.T) {
-	const sub, actor = "agent://acme.example/agents/edge", "vouchryx:peer:https://forge.example"
-	now := time.Now()
-	l := New()
-	at := func(d time.Duration) Entry {
-		return Entry{Subject: sub, IssuedBefore: now.Add(d).Unix(), Expires: now.Add(d + time.Hour).Unix(), Actor: actor, Reason: "r"}
+// A writer that revokes the same party again and again on another's behalf (a
+// peer site's mirror, invariant 37) holds one entry, the latest; a revocation
+// of the same party by another actor, even for the same reason, and one at a
+// later moment that a repeat at an earlier moment does not cover, are kept.
+func TestARepeatedMirrorIsHeldOnceAndReplacesNothingElse(t *testing.T) {
+	const sub, actor, reason = "agent://acme.example/agents/edge", "vouchryx:peer:https://forge.example", "revoked at the peer site"
+	now := time.Unix(10_000, 0)
+	l := NewWithClock(func() time.Time { return now })
+	op := Entry{Subject: sub, IssuedBefore: 9_000, Expires: 12_000, Actor: "user://acme/op", Reason: reason} // a mirror covers it whole
+	if err := l.Add(op); err != nil {
+		t.Fatal(err)
 	}
-	for i := 0; i < 50; i++ {
-		if err := l.Raise(at(time.Duration(i) * time.Second)); err != nil {
+	for i := int64(0); i < 50; i++ {
+		if err := l.Add(Entry{Subject: sub, IssuedBefore: 10_000 + i, Expires: 13_600 + i, Actor: actor, Reason: reason}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got := l.Active(now)
-	if len(got) != 1 || got[0].IssuedBefore != now.Add(49*time.Second).Unix() {
-		t.Fatalf("fifty raises of one party left %d entries: %+v", len(got), got)
+	if len(got) != 2 {
+		t.Fatalf("fifty mirrors and an operator's revocation are held as %d entries, want 2: %+v", len(got), got)
 	}
-	// Another actor's revocation of the same party is its own entry, kept.
-	op := at(time.Minute)
-	op.Actor = "user://acme.example/op"
-	if err := l.Raise(op); err != nil {
-		t.Fatal(err)
-	}
-	// An earlier moment does not replace a later one, even when it would
-	// expire later: the later moment covers more tokens, and only it may stay.
-	early := at(0)
-	early.Expires = now.Add(3 * time.Hour).Unix()
-	if err := l.Raise(early); err != nil {
-		t.Fatal(err)
-	}
-	kept := false
-	for _, e := range l.Active(now) {
-		kept = kept || (e.Actor == actor && e.IssuedBefore == now.Add(49*time.Second).Unix())
-	}
-	if !kept {
-		t.Fatal("a raise at an earlier moment replaced the later mirror")
-	}
-	// Nor does a raise replace a ban or a token's entry.
-	ban := at(2 * time.Minute)
-	ban.Ban = true
-	if err := l.Add(ban); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.Raise(at(3 * time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	tok := Entry{JTI: "j", Expires: now.Add(time.Hour).Unix(), Actor: actor, Reason: "r"}
-	if err := l.Add(tok); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.Raise(Entry{JTI: "k", Expires: now.Add(2 * time.Hour).Unix(), Actor: actor, Reason: "r"}); err != nil {
-		t.Fatal(err)
-	}
-	var mine, ops, bans, toks, earlier int
-	for _, e := range l.Active(now) {
-		switch {
-		case e.Ban:
-			bans++
-		case e.JTI != "":
-			toks++
-		case e.Actor == op.Actor:
-			ops++
-		case e.IssuedBefore == now.Unix():
-			earlier++
-		default:
-			mine++
+	var mirror Entry
+	for _, e := range got {
+		if e.Actor == actor {
+			mirror = e
 		}
 	}
-	if ops != 1 || bans != 1 || toks != 2 || earlier != 1 || mine != 1 {
-		t.Fatalf("raise replaced what it does not cover: mine %d, operator %d, ban %d, tokens %d, earlier %d", mine, ops, bans, toks, earlier)
+	if mirror.IssuedBefore != 10_049 || mirror.Expires != 13_649 {
+		t.Fatalf("the mirror kept is %+v, want the latest", mirror)
+	}
+	// A repeat at an earlier moment that lives longer covers less of the
+	// past and is another entry; it never replaces the later one.
+	if err := l.Add(Entry{Subject: sub, IssuedBefore: 9_500, Expires: 19_000, Actor: actor, Reason: reason}); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := l.RevokedAny("", []string{sub}, 10_049, now); !ok || e.IssuedBefore < 10_049 {
+		t.Fatalf("a repeat at an earlier moment replaced the later mirror: %+v %v", e, ok)
 	}
 }
