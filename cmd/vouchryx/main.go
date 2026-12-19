@@ -431,6 +431,10 @@ func logPeerLists(srv *api.Server) {
 			}
 			log.Printf("vouchryx: %s: %s revoked %v; every token they hold here, issued until now, is revoked; %s",
 				config.PeerRevocationsVar, p.Iss, p.Mirrored, durable)
+			if p.AuditErr != nil {
+				log.Printf("vouchryx: %s: the mirror of %s's revocation of %v is in force and NOT in %s (%v)",
+					config.PeerRevocationsVar, p.Iss, p.Mirrored, audit.Var, p.AuditErr)
+			}
 		}
 		for id, err := range p.Failed {
 			log.Printf("vouchryx: %s: %s revoked %s, which could NOT be revoked here yet (%v); tried again on every "+

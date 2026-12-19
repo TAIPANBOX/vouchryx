@@ -310,15 +310,15 @@ fault "one signer: no signed list is left to judge" \
 # A peer's agent token is exchanged only after the peer's own list was asked,
 # and every read of that list mirrors what it found (invariant 36).
 fault "peer lists: the agent grant spends a peer jti without asking the list" \
-  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" {' 'if reason, detail := "", map[string]any(nil); reason != "" {' \
+  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, []string{cred.peer.Subject}, now); reason != "" {' 'if reason, detail := "", map[string]any(nil); reason != "" {' \
   fail ./scripts/peer-exchange-asks-the-peer-list.sh
 
 fault "peer lists: the list is asked only in a comment" \
-  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" {' 'if reason, detail := "", map[string]any(nil); reason != "" { // s.peerListRefusal(x)' \
+  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, []string{cred.peer.Subject}, now); reason != "" {' 'if reason, detail := "", map[string]any(nil); reason != "" { // s.peerListRefusal(x)' \
   fail ./scripts/peer-exchange-asks-the-peer-list.sh
 
 fault "peer lists: a read of a peer's list stops mirroring" \
-  internal/api/peerrevocations.go 'pass := s.mirrorPeerRevocations(iss, r.New, now)' 'pass := PeerListPass{Read: r}' \
+  internal/api/peerrevocations.go 'pass := s.mirrorPeerRevocations(iss, r.New, mirroredAt)' 'pass := PeerListPass{Read: r}' \
   fail ./scripts/peer-exchange-asks-the-peer-list.sh
 
 fault "peer lists: no peer jti is spent any more" \
@@ -326,11 +326,11 @@ fault "peer lists: no peer jti is spent any more" \
   fail ./scripts/peer-exchange-asks-the-peer-list.sh
 
 fault "peer lists: nothing reads a peer's list any more" \
-  internal/api/peerrevocations.go 'r := s.PeerLists[iss].ReadSignedFile(keys, now)' 'r := s.PeerLists[iss].Unread(keys, now)' \
+  internal/api/peerrevocations.go 'r := s.PeerLists[iss].ReadSignedFile(keys, verifyAt)' 'r := s.PeerLists[iss].Unread(keys, verifyAt)' \
   fail ./scripts/peer-exchange-asks-the-peer-list.sh
 
 fault "peer lists: an unrelated comment beside the list check" \
-  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" {' 'if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" { // asked' \
+  internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, []string{cred.peer.Subject}, now); reason != "" {' 'if reason, detail := s.peerListRefusal(cred.peer, []string{cred.peer.Subject}, now); reason != "" { // asked' \
   pass ./scripts/peer-exchange-asks-the-peer-list.sh
 
 fault "base images: a FROM loses its digest and falls back to a moving tag" \
@@ -530,6 +530,14 @@ fault "audit: a lift changes the ban set and records nothing" \
 
 fault "audit: an agent's removal changes the list and records nothing" \
   internal/api/quarantine.go '	if err := s.appendAudit(audit.Record{' '	if err := s.skipAudit(audit.Record{' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: a peer's mirror changes the list and records nothing" \
+  internal/api/store.go "	auditErr = s.appendAudit(a) // the mirror's line" '	auditErr = nil' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: a peer's mirror changes the list outside storeMu" \
+  internal/api/store.go $'\ts.storeMu.Lock()\n\tdefer s.storeMu.Unlock()\n\tif err := s.Revs.Raise(e); err != nil {' $'\tif err := s.Revs.Raise(e); err != nil {' \
   fail ./scripts/every-list-change-is-audited.sh
 
 fault "audit: the record survives only as a comment" \

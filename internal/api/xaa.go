@@ -126,8 +126,8 @@ func (s *Server) tokenJWTBearer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Nor for an agent whose removal the list has not taken yet (invariant 35).
-	if id, ok := s.removalPending([]string{mappedSub, client.Agent}, issuedAt); ok {
-		deny("invalid_grant", "removal_pending", map[string]any{"subject": id})
+	if id, reason, ok := s.removalPending([]string{mappedSub, client.Agent}, issuedAt); ok {
+		deny("invalid_grant", reason, map[string]any{"subject": id})
 		return
 	}
 

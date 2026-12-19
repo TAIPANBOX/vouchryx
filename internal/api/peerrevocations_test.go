@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/peerlist"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
@@ -267,6 +268,34 @@ func TestASignedListIsNeverAcceptedAsATokenAnywhere(t *testing.T) {
 }
 
 // Invariant 37.
+// A request that read its clock while a pass was still installing the peer's
+// list passed the old list and is stamped with that instant; the mirror is
+// dated with a clock read after the install, so it covers that token
+// (invariant 37, the rule invariant 35 gives the exchange door).
+func TestAMirrorCoversATokenIssuedWhileThePassInstalledTheList(t *testing.T) {
+	p := newPeerStand(t, true)
+	start := p.now.Add(3 * time.Second)
+	p.at(start)
+	// The pass reads the clock first in the second start, and the second has
+	// turned by the time the list is installed.
+	calls := 0
+	p.srv.Now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return start
+		}
+		return start.Add(time.Second)
+	}
+	entry := revoke.PublicEntry{Subject: mirrorSrc, IssuedBefore: start.Unix(), Expires: start.Add(time.Hour).Unix()}
+	if passes := p.publishWith(t, start.Unix(), entry); len(passes) != 1 || len(passes[0].Mirrored) != 1 {
+		t.Fatalf("the peer's revocation was not mirrored: %+v", passes)
+	}
+	inFlight := start.Add(time.Second).Unix()
+	if _, revoked := p.srv.Revs.RevokedAny("", []string{mirrorCloud}, inFlight, start.Add(time.Second)); !revoked {
+		t.Fatal("a token stamped while the pass installed the list escapes the mirror")
+	}
+}
+
 func TestAPeerRevocationRevokesTheBoundAgentHereOnce(t *testing.T) {
 	p := newPeerStand(t, true)
 	st := &recordingStore{}
@@ -286,7 +315,7 @@ func TestAPeerRevocationRevokesTheBoundAgentHereOnce(t *testing.T) {
 	}
 	// Dated when this site first saw it, never at the peer's own moment, and
 	// carrying an actor and a reason (invariant 6).
-	if e.IssuedBefore != seen.Unix() || e.Actor != PeerActor(forgeIss) || e.Reason != PeerReason || e.Expires != seen.Add(config.MaxTTL).Unix() {
+	if e.IssuedBefore != seen.Unix() || e.Actor != "vouchryx:peer:"+forgeIss || e.Reason != "revoked at the peer site" || e.Expires != seen.Add(config.MaxTTL).Unix() {
 		t.Fatalf("the mirror is %+v", e)
 	}
 	if len(st.got) != 1 || st.got[0].Subject != mirrorCloud || st.got[0].Actor != PeerActor(forgeIss) {
@@ -569,11 +598,119 @@ func TestAListTooLargeForAPeerIsRefusedNotCut(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(logs.String(), "revocation_list_too_large") {
 		t.Fatalf("a list no peer may read was served: %d (%d bytes)", w.Code, w.Body.Len())
 	}
+	// Within that second the refusal is given again without signing the whole
+	// list once per unauthenticated request.
+	counted := &countingSigner{Signer: s.srv.Signer}
+	s.srv.Signer = counted
+	for i := 0; i < 5; i++ {
+		w = httptest.NewRecorder()
+		s.srv.Routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/revocations.jws", nil))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("request %d: %d", i, w.Code)
+		}
+	}
+	if counted.n != 0 {
+		t.Fatalf("a list too large to serve was signed %d more time(s) in the second it was refused", counted.n)
+	}
+}
+
+// countingSigner counts the signatures made through it.
+type countingSigner struct {
+	signer.Signer
+	n int
+}
+
+func (c *countingSigner) Sign(build func(kid string) []byte) (string, []byte, error) {
+	c.n++
+	return c.Signer.Sign(build)
 }
 
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The peer's list names the peer's agents in the peer's name space, so it is
+// asked about the name the peer gave its agent and never this site's id for
+// it: a peer revoking one of its own agents that happens to carry the name
+// this site uses for another stops nobody here (invariant 36).
+func TestAPeerRevocationOfANameThisSiteUsesForAnotherAgentStopsNobodyHere(t *testing.T) {
+	p := newPeerStand(t, false)
+	p.publish(t, p.now.Unix(), revoke.PublicEntry{Subject: mirrorCloud, IssuedBefore: p.now.Unix(), Expires: p.now.Add(time.Hour).Unix()})
+	tok := p.peerToken(t, "collide-1", map[string]any{"sub": mirrorSrc, "client_id": mirrorSrc}, nil)
+	if w, _ := p.present(t, tok, p.holder, "collide-1"); w.Code != http.StatusOK {
+		t.Fatalf("the peer's revocation of its own %s stopped the agent bound here to %s: %d %s\n%s", mirrorCloud, mirrorSrc, w.Code, w.Body, p.logs)
+	}
+}
+
+// A mirror's list and store are one step against a compaction (invariant 17):
+// while a compaction holds the store's lock, a pass waits for it.
+func TestAMirrorWaitsForACompactionInFlight(t *testing.T) {
+	p := newPeerStand(t, false)
+	p.writeList(t, signPeerList(t, p.forge, forgeKid, forgeIss, p.now.Unix(),
+		[]revoke.PublicEntry{{Subject: mirrorSrc, IssuedBefore: p.now.Unix(), Expires: p.now.Add(time.Hour).Unix()}}))
+	p.srv.storeMu.Lock()
+	done := make(chan []PeerListPass, 1)
+	go func() { done <- p.srv.ReadPeerLists() }()
+	select {
+	case got := <-done:
+		p.srv.storeMu.Unlock()
+		t.Fatalf("a mirror was written while a compaction held the store's lock: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	p.srv.storeMu.Unlock()
+	if got := <-done; len(got) != 1 || len(got[0].Mirrored) != 1 {
+		t.Fatalf("the pass did not mirror once the lock was free: %+v", got)
+	}
+}
+
+// A mirror still pending once every token it could match has expired is given
+// up: nothing it would revoke is still valid.
+func TestAPendingMirrorOlderThanTheLongestTokenIsGivenUp(t *testing.T) {
+	p := newPeerStand(t, false)
+	p.srv.mirrors.pending = map[string]pendingMirror{mirrorCloud: {iss: forgeIss, at: p.now.Add(-config.MaxTTL - time.Second)}}
+	passes := p.publishWith(t, p.now.Unix())
+	for _, pass := range passes {
+		if len(pass.Mirrored) != 0 {
+			t.Fatalf("a mirror older than every token it could match was written: %+v", pass)
+		}
+	}
+	if got := p.srv.PendingMirrors(); len(got) != 0 {
+		t.Fatalf("the expired mirror is still pending: %v", got)
+	}
+}
+
+// A peer's revocation mirrored here is a line of the audit journal, written in
+// the same step as the list and the store (invariant 39), naming the peer as
+// its actor; a journal that refuses it leaves the mirror in force and the pass
+// says so.
+func TestAPeerMirrorIsInTheAuditJournal(t *testing.T) {
+	p := newPeerStand(t, false)
+	p.srv.Store = &recordingStore{}
+	path := withJournal(t, p.srv)
+	seen := p.now.Add(3 * time.Second)
+	p.at(seen)
+	entry := revoke.PublicEntry{Subject: mirrorSrc, IssuedBefore: seen.Unix() - 2, Expires: seen.Add(time.Hour).Unix()}
+	if passes := p.publishWith(t, seen.Unix(), entry); len(passes) != 1 || len(passes[0].Mirrored) != 1 || passes[0].AuditErr != nil {
+		t.Fatalf("control: the mirror was not made: %+v", passes)
+	}
+	r := onlyRecord(t, path)
+	if r.Action != audit.ActionPeerRevoked || r.Outcome != audit.Applied || r.Subject != mirrorCloud ||
+		r.Actor != PeerActor(forgeIss) || r.Reason != PeerReason || r.Key != "" ||
+		r.IssuedBefore != seen.Unix() || r.Expires != seen.Add(config.MaxTTL).Unix() || !r.Durable {
+		t.Fatalf("the mirror is recorded as %+v", r)
+	}
+
+	q := newPeerStand(t, false)
+	q.srv.Audit = &fakeJournal{}
+	q.at(seen)
+	passes := q.publishWith(t, seen.Unix(), entry)
+	if len(passes) != 1 || len(passes[0].Mirrored) != 1 || passes[0].AuditErr == nil {
+		t.Fatalf("a mirror the journal refused is reported as %+v", passes)
+	}
+	if _, revoked := q.srv.Revs.RevokedAny("", []string{mirrorCloud}, seen.Unix(), seen); !revoked {
+		t.Fatal("a mirror the journal refused is not in force")
 	}
 }

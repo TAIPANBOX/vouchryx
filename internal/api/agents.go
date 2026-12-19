@@ -103,8 +103,11 @@ func (s *Server) tokenClientCredentials(w http.ResponseWriter, r *http.Request) 
 		}
 		// What the peer revoked, from its signed list (invariant 36): after the
 		// key matched, so only the holder learns, and before the jti is spent,
-		// so a refusal here leaves the holder its token.
-		if reason, detail := s.peerListRefusal(cred.peer, cred.parties(), now); reason != "" {
+		// so a refusal here leaves the holder its token. Asked about the name
+		// the peer gave its agent, the name space the peer's list is written
+		// in, and never this site's id for it, which may be another agent's
+		// name at the peer.
+		if reason, detail := s.peerListRefusal(cred.peer, []string{cred.peer.Subject}, now); reason != "" {
 			deny("invalid_grant", reason, detail)
 			return
 		}

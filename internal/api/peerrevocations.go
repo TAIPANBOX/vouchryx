@@ -10,6 +10,7 @@ import (
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
 	"github.com/TAIPANBOX/vouchryx/internal/agents"
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/peerlist"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
@@ -35,8 +36,11 @@ const PeerReason = "revoked at the peer site"
 // carrier hands it last (agent-stack-go invariant 37), and the one without the
 // newer entry would win. So within a second the list already signed is served
 // as it is, a change waits for the next second, and the first list a process
-// signs is dated after the second it started in, so a restart inside one second
-// cannot sign a second list for a moment the previous process already signed.
+// signs is dated after the second it started in, so a restart in a later
+// second cannot sign a second list for a moment the previous process already
+// signed. Two starts inside one second still can (both date their first list
+// the second after it), and so can a clock stepped back across a restart: the
+// last moment signed is not kept beside the store.
 type signedListCache struct {
 	mu   sync.Mutex
 	asOf int64
@@ -44,6 +48,10 @@ type signedListCache struct {
 	// dropped is how many entries the last signed list left out, logged when
 	// it changes rather than once a second.
 	dropped int
+	// tooLarge is the last second whose list was too large to serve: the
+	// route is unauthenticated, so within that second the refusal is given
+	// again without marshalling and signing the whole list once per request.
+	tooLarge int64
 }
 
 // revocationsSigned is GET /v1/revocations.jws: the public list (invariant 21,
@@ -91,6 +99,9 @@ func (s *Server) signList(now time.Time) (string, error) {
 	if c.jws != "" && asOf <= c.asOf {
 		return c.jws, nil
 	}
+	if c.tooLarge != 0 && asOf <= c.tooLarge {
+		return "", errListTooLarge
+	}
 	entries, dropped := signable(revoke.Public(s.Revs.Active(now)))
 	if dropped != c.dropped {
 		log.Printf("vouchryx: the signed revocation list leaves out %d entr(ies) a verifier could not read "+
@@ -106,6 +117,7 @@ func (s *Server) signList(now time.Time) (string, error) {
 		return "", err
 	}
 	if len(jws) > delegation.MaxSnapshotBytes {
+		c.tooLarge = asOf
 		return "", errListTooLarge
 	}
 	c.asOf, c.jws = asOf, jws
@@ -178,6 +190,9 @@ type PeerListPass struct {
 	// Durable is false when a mirror did not reach the store; StoreErr says why.
 	Durable  bool
 	StoreErr error
+	// AuditErr is why the audit journal refused a mirror's line (invariant
+	// 39); the mirror is in force all the same.
+	AuditErr error
 }
 
 // peerMirrors is the mirrors the list has not taken yet. Its zero value is ready.
@@ -197,7 +212,9 @@ type pendingMirror struct {
 // a read that skipped the mirror would leave what this site already issued the
 // agent working at this site's doors until it expires.
 func (s *Server) ReadPeerLists() []PeerListPass {
-	now := s.now()
+	// The moment a list is judged against (its as_of not too far ahead); the
+	// mirror's moment is read for each peer after its list is installed.
+	verifyAt := s.now()
 	issuers := make([]string, 0, len(s.PeerLists))
 	for iss := range s.PeerLists {
 		issuers = append(issuers, iss)
@@ -209,8 +226,12 @@ func (s *Server) ReadPeerLists() []PeerListPass {
 		if wl, ok := s.Cfg.FindWorkloadIssuer(iss); ok {
 			keys = wl.Keys
 		}
-		r := s.PeerLists[iss].ReadSignedFile(keys, now)
-		pass := s.mirrorPeerRevocations(iss, r.New, now)
+		r := s.PeerLists[iss].ReadSignedFile(keys, verifyAt)
+		// Read after the install is visible: a request that passed the old
+		// list read its clock before this, so its iat is at or before the
+		// mirror's moment and the subject rule covers it (invariant 37).
+		mirroredAt := s.now()
+		pass := s.mirrorPeerRevocations(iss, r.New, mirroredAt)
 		pass.Read = r
 		if pass.Read.Noteworthy() || len(pass.Mirrored) > 0 || len(pass.Failed) > 0 {
 			out = append(out, pass)
@@ -289,23 +310,28 @@ func (s *Server) mirrorOne(iss, id string, at time.Time, out *PeerListPass) erro
 		Actor:        PeerActor(iss),
 		Reason:       PeerReason,
 	}
-	// Raise, not Add: one mirror per agent and peer on the list however often
-	// the peer revokes it again, so a peer cannot fill this site's list.
-	if err := s.Revs.Raise(e); err != nil {
+	// One step against a compaction (invariant 17), and Raise, not Add, so a
+	// peer revoking its agent again and again cannot fill this site's list.
+	listErr, storeErr, auditErr := s.recordMirror(e, audit.Record{
+		Action: audit.ActionPeerRevoked, Subject: id, Actor: e.Actor, Reason: e.Reason,
+		IssuedBefore: e.IssuedBefore, Expires: e.Expires,
+	})
+	if listErr != nil {
 		if out.Failed == nil {
 			out.Failed = map[string]error{}
 		}
-		out.Failed[id] = err
-		return err
+		out.Failed[id] = listErr
+		return listErr
 	}
 	out.Mirrored = append(out.Mirrored, id)
+	if auditErr != nil && out.AuditErr == nil {
+		out.AuditErr = auditErr
+	}
 	durable := s.Store != nil
-	if s.Store != nil {
-		if err := s.Store.Append(e); err != nil {
-			durable, out.Durable = false, false
-			if out.StoreErr == nil {
-				out.StoreErr = err
-			}
+	if storeErr != nil {
+		durable, out.Durable = false, false
+		if out.StoreErr == nil {
+			out.StoreErr = storeErr
 		}
 	}
 	s.emit("delegation_revoked", id, nil, map[string]any{
@@ -319,6 +345,20 @@ func (s *Server) mirrorOne(iss, id string, at time.Time, out *PeerListPass) erro
 		"ban":        false,
 	})
 	return nil
+}
+
+// mirrorPending names the first of parties with a mirror the list has not
+// taken yet that a token issued at iat must not get past: one issued at or
+// before the mirror's moment, which the list's entry will cover once taken.
+func (s *Server) mirrorPending(parties []string, iat int64) (string, bool) {
+	s.mirrors.mu.Lock()
+	defer s.mirrors.mu.Unlock()
+	for _, id := range parties {
+		if p, ok := s.mirrors.pending[id]; ok && iat <= p.at.Unix() {
+			return id, true
+		}
+	}
+	return "", false
 }
 
 // PendingMirrors names, sorted, the mirrors the list has not taken yet.

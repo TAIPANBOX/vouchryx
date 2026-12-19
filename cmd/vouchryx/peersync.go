@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -48,6 +49,7 @@ func peerSync(args []string, stderr io.Writer, stop <-chan struct{}) int {
 		fmt.Fprintf(stderr, "vouchryx peer-sync: refusing to start: %v\n", err)
 		return 2
 	}
+	sweepTemporaries(*to, stderr)
 	client := &http.Client{
 		Timeout: *timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -140,8 +142,39 @@ func fetchOnce(c *http.Client, from, to string) error {
 	return writeByRename(to, body)
 }
 
+// tempPrefix names this target's temporaries, so a carrier sweeps only its
+// own and never another peer's carrier's in the same directory.
+func tempPrefix(to string) string { return "." + filepath.Base(to) + ".peer-sync-" }
+
+// sweepTemporaries removes the temporaries a carrier killed between writing
+// and renaming left beside its target. It runs once, before the first fetch,
+// so nothing of this process's own is in flight.
+func sweepTemporaries(to string, stderr io.Writer) {
+	matches, err := filepath.Glob(filepath.Join(filepath.Dir(to), globEscape(tempPrefix(to))+"*"))
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		if err := os.Remove(m); err == nil {
+			fmt.Fprintf(stderr, "vouchryx peer-sync: removed %s, left by a carrier stopped mid-write\n", m)
+		}
+	}
+}
+
+// globEscape quotes the pattern characters of a file name for filepath.Glob.
+func globEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(`*?[\`, r) {
+			b.WriteRune('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func writeByRename(to string, body []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(to), ".peer-sync-*")
+	tmp, err := os.CreateTemp(filepath.Dir(to), tempPrefix(to)+"*")
 	if err != nil {
 		return err
 	}

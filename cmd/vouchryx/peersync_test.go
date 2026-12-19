@@ -150,7 +150,7 @@ func TestTheCarrierFetchesUntilStoppedAndSaysAFailureOnce(t *testing.T) {
 		t.Fatalf("the carrier fetched %d time(s) in 20s", n.Load())
 	}
 	out := stderr.String()
-	if strings.Count(out, "502") != 1 || !strings.Contains(out, "answers again") {
+	if strings.Count(out, "502 Bad Gateway") != 1 || !strings.Contains(out, "answers again") {
 		t.Fatalf("a failure was not said once and its recovery once:\n%s", out)
 	}
 	if got, _ := os.ReadFile(to); !strings.HasPrefix(string(got), "list-") {
@@ -257,5 +257,40 @@ func TestAHangUpReadsThePeersListsAtOnce(t *testing.T) {
 	case <-files:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the files' watcher never heard the hang-up")
+	}
+}
+
+// A carrier killed between writing and renaming leaves a temporary beside its
+// target; the next carrier for that target removes it at its start, and never
+// another target's, which may be another carrier's write in flight.
+func TestTheCarrierSweepsOnlyItsOwnTargetsTemporaries(t *testing.T) {
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("aGVhZGVy.cGF5bG9hZA.c2ln"))
+	}))
+	defer peer.Close()
+	dir := t.TempDir()
+	to := filepath.Join(dir, "forge[1].jws")
+	mine := filepath.Join(dir, ".forge[1].jws.peer-sync-123")
+	theirs := filepath.Join(dir, ".lab.jws.peer-sync-456")
+	unrelated := filepath.Join(dir, "notes.txt")
+	for _, f := range []string{mine, theirs, unrelated} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stderr bytes.Buffer
+	if code := peerSync([]string{"--from", peer.URL + "/v1/revocations.jws", "--to", to, "--once"}, &stderr, nil); code != 0 {
+		t.Fatalf("the carrier failed (%d): %s", code, stderr.String())
+	}
+	if _, err := os.Stat(mine); !os.IsNotExist(err) {
+		t.Fatalf("the temporary a stopped carrier left is still there: %v", err)
+	}
+	for _, f := range []string{theirs, unrelated} {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("the carrier removed %s, which is not its own: %v", f, err)
+		}
+	}
+	if !strings.Contains(stderr.String(), mine) {
+		t.Fatalf("the sweep is not said: %s", stderr.String())
 	}
 }

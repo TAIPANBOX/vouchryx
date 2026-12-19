@@ -641,7 +641,9 @@ not a convenience.
     been answered in the same diff. The signed form, `GET /v1/revocations.jws`
     (invariant 37), carries exactly these members per entry plus `iss` beside
     `as_of`, because agent-stack-go's `VerifyRevocationList` refuses any other
-    member, so the same question is asked of it.
+    member, so the same question is asked of it, together with the order the
+    sites are upgraded in: a peer on an older version refuses the whole signed
+    list that carries a member it does not know.
     *(tests: `TestThePublicRevocationListCarriesNeitherActorNorReason`,
     `TestThePublicRevocationListKeepsEveryFieldAVerifierReads`,
     `TestAHostileReasonNeverAppearsInThePublicList` (and, for the conversion on
@@ -1555,15 +1557,21 @@ not a convenience.
     set as `Config.FindWorkloadIssuer` holds it now (invariant 29), naming the
     peer's issuer, and installed at its SIGNED moment, so a list delivered late
     is as old as it is. A file that cannot be used never replaces the list held,
-    with invariant 29's rule: refused before it is opened if it is not a regular
-    file, at most `delegation.MaxSnapshotBytes`, read whole with nothing
-    trimmed, the failure logged once and the recovery once.
+    with invariant 29's rule: opened without blocking and refused by its
+    descriptor if it is not a regular file (never by a stat taken before the
+    open, because the directory is the carrier's and a FIFO swapped in between
+    would block the one goroutine that reads every peer), at most
+    `delegation.MaxSnapshotBytes`, read whole with nothing trimmed, the failure
+    logged once and the recovery once. Two peers naming one file, and the
+    interval set while every peer is `unread`, refuse the start.
 
     In the client_credentials grant, after the proof's key matched the token's
     `cnf.jkt` and before the ban list and before the jti is spent (so only the
     holder learns, and a refusal leaves the holder its token), the held list is
-    asked about the token's `jti` and every name the credential gives the agent
-    (`agentCredential.parties()`) at the token's own `iat`: a hit refuses
+    asked about the token's `jti` and the name the peer gave its agent (the
+    assertion's `sub`, the name space the peer's list is written in, never this
+    site's id for the agent, which may be another agent's name at the peer) at
+    the token's own `iat`: a hit refuses
     (`peer_assertion_revoked`), at any age; a miss on a list older than
     `delegation.DefaultRevocationMaxAge` (a minute) refuses
     (`peer_revocations_stale`), and so does a miss with no list ever verified
@@ -1599,7 +1607,13 @@ not a convenience.
     `TestARefusalByThePeersListDoesNotSpendTheToken`,
     `TestAPeerListThatCannotBeVouchedForIsNeverInstalled`,
     `TestAPeerListUpToTheSkewAheadIsTaken`,
-    `TestThisSitesOwnAgentsNeverWaitForAPeerList` (`internal/api`);
+    `TestThisSitesOwnAgentsNeverWaitForAPeerList`,
+    `TestAPeerRevocationOfANameThisSiteUsesForAnotherAgentStopsNobodyHere`
+    (`internal/api`); `TestOpeningAFIFOForReadingDoesNotBlock`,
+    `TestAFIFOSwappedUnderTheReaderNeverBlocksIt` (`internal/peerlist`);
+    `TestTwoPeersNamingOneFileRefuseToStart`,
+    `TestThePeerListReloadWithEveryPeerUnreadRefusesToStart` (`internal/config`);
+    `TestTheCarrierSweepsOnlyItsOwnTargetsTemporaries` (`cmd/vouchryx`);
     `TestTheCarrierWritesTheBodyByteForByteByRename`,
     `TestTheCarrierLeavesTheFileAsItWasOnAFailure`,
     `TestTheCarrierRefusesArgumentsThatCouldNotMeanWhatTheySay`,
@@ -1610,12 +1624,13 @@ not a convenience.
     carrier and the cloud as three processes of the built binary). Red first on
     the assertions in CI over a scaffold with the new names and none of the
     rules (the PR names the run). Mutants: `scripts/peer-revocation-mutants.sh`,
-    P1 to P44, each planted alone and required to fail its named test on an
+    P1 to P65, each planted alone and required to fail its named test on an
     assertion, run by CI on every pull request, with three teeth cases.
     Scenarios: `features/peer-issuers.feature`)*
 
 37. **This site's list is served signed, one list per second, and a peer's
-    subject revocation is mirrored onto the agent bound to it here, once.**
+    subject revocation is mirrored onto the agent bound to it here, once per
+    process.**
     `@claude 2026-12-18`: the design is this repository's, open to reversal.
     `GET /v1/revocations.jws` is the public list of invariant 21 plus `iss`,
     signed through `internal/signer` by the key that signs this site's tokens
@@ -1632,29 +1647,48 @@ not a convenience.
     moment, a control character) is left out and the count logged, because one
     would make the whole list unreadable at every peer, and each matches no
     token; a list larger than `delegation.MaxSnapshotBytes` answers 503
-    (`revocation_list_too_large`) rather than being cut.
+    (`revocation_list_too_large`) rather than being cut, and within that
+    second the refusal is given again without signing the list once per
+    unauthenticated request. The one-list-per-second rule holds within a process
+    and across a restart in a later second; two starts inside one second, or a
+    clock stepped back across a restart, can sign a moment the earlier process
+    signed (README Limits).
 
     A subject entry of a peer's list at a moment later than any this site
     handed on for that subject (`peerlist.Read.New`: each subject once per
     list, at the latest moment the list gives it, remembered for the
     subjects of the installed list only) whose subject is bound here to an agent by that peer
     (`Registry.ForWorkload`) is put on this site's own list as a subject
-    revocation of the bound agent, dated when this site first read it, never at
-    the peer's moment (what must die is what this site issued, on this clock),
+    revocation of the bound agent, dated with a clock read after the list is
+    installed, never at the peer's moment (what must die is what this site
+    issued, on this clock): a request that passed the old list read its clock
+    before the install, so its `iat` is at or before the mirror's moment and
+    the subject rule covers it. A token's entry that names its subject too, with
+    no moment, is the token's revocation and is not mirrored. The mirror's list
+    and store, and its line of the audit journal (action `peer_revoked`,
+    actor `vouchryx:peer:<iss>`, invariant 39), are one step under
+    `Server.storeMu` (`recordMirror`, invariant 17),
     expiring after `config.MaxTTL`, actor `vouchryx:peer:<iss>` and a reason
     (invariant 6), list before store (invariant 17), with a
     `delegation_revoked` event saying `revoked_by: peer:<iss>`. A peer's `jti`
     entry is not mirrored: nothing here records which token was issued from
     which peer token. A mirror the list refused (full) is kept pending and
     tried on every read as of its first moment, and given up after
-    `config.MaxTTL`. A mirror goes on the list through `revoke.List.Raise`,
+    `config.MaxTTL`; while it is pending the exchange door and Cross App Access
+    refuse a token the agent held at or before that moment (`mirror_pending`,
+    `invalid_grant`, through `refuse`), the rule invariant 35 gives a removal,
+    because the list does not refuse it yet and a delegation minted from it now
+    would be dated after the mirror. A mirror goes on the list through `revoke.List.Raise`,
     which puts it in place of the earlier mirror of the same agent by the same
     peer that it covers whole, so however often a peer revokes its agent again,
     or at however many moments one list names it, this site's list holds one
     mirror per agent and the peer cannot fill the list this site's operators
     revoke on; an operator's revocation, a ban and a token's entry are never
     replaced. It is a revocation, not a ban (invariant 7), and a restart
-    mirrors again, dated at the restart (README Limits).
+    mirrors again, dated at the restart (README Limits). Two sites that bind
+    each other's agent to each other's name in a circle would mirror back and
+    forth, each round at a later moment, which is a ban in effect; neither
+    side's configuration can see the circle, so it is the operators' to avoid.
     *(gate: `scripts/one-signer-for-every-token.sh`, extended: inside
     internal/api `signer.JWS` is called only by `signOrRefuse` and `signList`,
     `signList` passes `delegation.RevocationListTyp`, and only the route's
@@ -1668,12 +1702,20 @@ not a convenience.
     `TestAPeerRevocationRevokesTheBoundAgentHereOnce`,
     `TestAMirrorNeverTouchesAnAgentBoundToAnotherIssuer`,
     `TestAMirrorTheFullListRefusedIsRetriedAsOfItsMoment`,
-    `TestAPeerCannotFillThisSitesListByRevokingItsAgentAgainAndAgain`
+    `TestAPeerCannotFillThisSitesListByRevokingItsAgentAgainAndAgain`,
+    `TestAMirrorCoversATokenIssuedWhileThePassInstalledTheList`,
+    `TestAMirrorWaitsForACompactionInFlight`,
+    `TestADelegationIsNotMadeFromATokenAPendingMirrorCovers`,
+    `TestAnIdJagForAnAgentWithAPendingMirrorIsRefused`,
+    `TestAPendingMirrorOlderThanTheLongestTokenIsGivenUp`,
+    `TestAPeerMirrorIsInTheAuditJournal`
     (`internal/api`); `TestRaiseReplacesOnlyAnEntryItCoversWhole`
     (`internal/revoke`); `TestWhatIsRememberedOfAPeerIsBoundedByOneList`,
-    `TestOneSubjectAtManyMomentsIsHandedOnOnceAtTheLatest` (`internal/peerlist`);
+    `TestOneSubjectAtManyMomentsIsHandedOnOnceAtTheLatest`,
+    `TestATokensEntryNamingItsSubjectIsNotHandedOnAsTheSubjects`,
+    `TestAnExpiredSubjectEntryIsNotHandedOn` (`internal/peerlist`);
     `TestTwoRealSitesShareOneRevocation` (`internal/manifest`). Mutants: the
-    same script, P17 to P27 and P40 to P44. Scenarios: `features/peer-issuers.feature`)*
+    same script, P17 to P27, P40 to P50, P52 to P57 and P62 to P65. Scenarios: `features/peer-issuers.feature`)*
 
 38. **One process owns a revocation store, and a second refuses to start.**
     `@claude 2026-12-18`: the design is this repository's, open to reversal, and
@@ -1733,7 +1775,7 @@ not a convenience.
     17). `VOUCHRYX_AUDIT_PATH` names an NDJSON file (`internal/audit`), one
     line per action, schema `vouchryx/audit/v1`: `ts` (this server's clock,
     to the nanosecond),
-    `action` (`revoke`, `ban`, `lift`, `agent_removed`), `outcome` (`applied`
+    `action` (`revoke`, `ban`, `lift`, `agent_removed`, `peer_revoked`), `outcome` (`applied`
     or `refused` with `refusal`), `jti`, `subject`, `actor`, `reason`, `key`
     (the revoke key's fingerprint, `key:` and 12 hex characters of its
     SHA-256, never the key; empty for a removal, whose `actor` names the
@@ -1741,7 +1783,11 @@ not a convenience.
     store took it). Applied lines: every revoke and ban the list took, every
     lift, every agent removal the list took (invariant 35: a reload, a retry of
     a pending removal at the moment of the removal, and the start's reconcile;
-    a removal the list refused is recorded when it takes it). Refused lines: a
+    a removal the list refused is recorded when it takes it), every peer's
+    subject revocation mirrored onto an agent here (invariant 37, its `actor`
+    naming the peer, recorded when the list takes it; a journal that refuses
+    it leaves the mirror in force and is in the pass's `AuditErr` and the log).
+    Refused lines: a
     request that held a valid revoke key and whose body was read, refused for
     any reason after that (a missing field, a scope, a ban by `jti`, a TTL past
     the cap, a full list, a subject not banned, a lift the store refused, a lift
@@ -1824,11 +1870,12 @@ not a convenience.
     operator's (README Limits).
     *(gate: `scripts/every-list-change-is-audited.sh`, which discovers every
     function in a non-test file under `cmd` and `internal` that calls
-    `.Revs.Add(` or `.Revs.Lift(` and requires `.appendAudit(` on a later line
+    `.Revs.Add(`, `.Revs.Raise(` or `.Revs.Lift(` and requires `.appendAudit(` on a later line
     of the same function outside a comment and `.storeMu.Lock()` on an earlier
     one, and refuses the list used any way but a method call on it (taken into
-    a variable of its own, handed to another function, returned); ten cases in
-    `gates-have-teeth.sh` (one per function, a record left only in a comment,
+    a variable of its own, handed to another function, returned); twelve cases in
+    `gates-have-teeth.sh` (one per function, a peer's mirror unrecorded and
+    outside `storeMu`, a record left only in a comment,
     a change outside `storeMu`, an alias, the list handed on, a change from
     another package, nothing left to judge, a non-fault). Mutants:
     `scripts/audit-mutants.sh`, A1 to A59, each planted alone and required to

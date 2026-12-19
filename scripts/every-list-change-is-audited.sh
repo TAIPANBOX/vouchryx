@@ -16,7 +16,7 @@
 #
 # Every non-test Go file under cmd/ and internal/, so a list changed from
 # another package (a peer's mirrored revocation, a new command) is judged too.
-# A function that calls `.Revs.Add(` or
+# A function that calls `.Revs.Add(`, `.Revs.Raise(` or
 # `.Revs.Lift(` must, on a later line of the same function and outside a
 # comment, call `.appendAudit(`, and must take `.storeMu.Lock()` on an earlier
 # line, so the record and the change are one step against a compaction
@@ -37,7 +37,7 @@ if not any(p.parts[:2] == ("internal", "api") for p in SRCS):
     print("no non-test .go file exists under internal/api, so this gate measured nothing.")
     sys.exit(1)
 
-mutator = re.compile(r"\.Revs\.(Add|Lift)\(")
+mutator = re.compile(r"\.Revs\.(Add|Lift|Raise)\(")
 # Every use of the list but a method call on it, and but the one assignment
 # that gives a server its list.
 escape = re.compile(r"\.Revs\b(?!\s*\.)(?!\s*=[^=])")

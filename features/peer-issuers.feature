@@ -309,3 +309,87 @@ Feature: An agent at another site gets this site's token without the doors trust
     Given a peer answering an error, a redirect, or a body larger than a list may be
     When the carrier fetches
     Then the file is left as it was
+
+  # @test:TestAMirrorCoversATokenIssuedWhileThePassInstalledTheList
+  Scenario: A token issued while this site installed the peer's list is covered by the mirror
+    Given a pass that read its clock just before a second turned
+    When it installs a peer list revoking an agent bound here, after the second has turned
+    Then a token this site stamped in the new second is covered by the mirror
+
+  # @test:TestAMirrorWaitsForACompactionInFlight
+  Scenario: A mirror waits for a compaction of the store
+    Given a compaction holds the store
+    When a peer's list carrying a revocation is read
+    Then the mirror is written only once the compaction is done
+
+  # @test:TestADelegationIsNotMadeFromATokenAPendingMirrorCovers
+  Scenario: A token a pending mirror covers is not exchanged
+    Given this site's list was full when the peer's revocation was read, so the mirror waits
+    When the agent presents a token it held at that moment
+    Then the exchange is refused, and a token given after that moment is exchanged
+
+  # @test:TestAnIdJagForAnAgentWithAPendingMirrorIsRefused
+  Scenario: Cross App Access refuses an agent whose mirror is pending
+    Given a mirror of the client's agent waits for room on the list
+    When the client redeems an assertion minted before the mirror's moment
+    Then no access token is issued
+
+  # @test:TestAPendingMirrorOlderThanTheLongestTokenIsGivenUp
+  Scenario: A mirror pending past the longest token's life is given up
+    Given a mirror that has waited longer than any token it could match can live
+    When the next pass runs
+    Then it is dropped, not written
+
+  # @test:TestAPeerRevocationOfANameThisSiteUsesForAnotherAgentStopsNobodyHere
+  Scenario: The peer's list is asked about the peer's own name for its agent
+    Given the peer revokes one of its own agents whose name equals this site's id for another agent
+    When the agent bound here to a different peer name presents a fresh token
+    Then it is exchanged
+
+  # @test:TestOpeningAFIFOForReadingDoesNotBlock
+  Scenario: Opening the peer's file never blocks
+    Given the configured path is a FIFO with no writer
+    When it is opened to be read
+    Then the open returns at once
+
+  # @test:TestAFIFOSwappedUnderTheReaderNeverBlocksIt
+  Scenario: A FIFO swapped in under the reader never blocks it
+    Given a carrier swapping a FIFO in and out under the file's name as fast as it can
+    When the file is read three thousand times
+    Then every read returns
+
+  # @test:TestATokensEntryNamingItsSubjectIsNotHandedOnAsTheSubjects
+  Scenario: A token's entry that names its subject is not mirrored
+    Given a peer list with a token's entry naming its subject and no moment
+    When it is read
+    Then nothing is handed on for that subject, while an entry with a moment is
+
+  # @test:TestAnExpiredSubjectEntryIsNotHandedOn
+  Scenario: An expired peer entry is not mirrored
+    Given a peer list whose only subject entry has expired
+    When it is read
+    Then nothing is handed on
+
+  # @test:TestTwoPeersNamingOneFileRefuseToStart
+  Scenario: Two peers cannot share one file
+    Given two peers whose revocation lines name the same file
+    When the service starts
+    Then it refuses and names the file
+
+  # @test:TestThePeerListReloadWithEveryPeerUnreadRefusesToStart
+  Scenario: The peer list interval with every peer unread refuses the start
+    Given every peer is marked unread and the interval is set
+    When the service starts
+    Then it refuses, naming the interval
+
+  # @test:TestTheCarrierSweepsOnlyItsOwnTargetsTemporaries
+  Scenario: The carrier removes what a stopped carrier left, and only its own
+    Given a temporary a stopped carrier left beside its file, and another carrier's temporary
+    When the carrier starts
+    Then its own temporary is removed and said, and the other is kept
+
+  # @test:TestAPeerMirrorIsInTheAuditJournal
+  Scenario: A peer's revocation mirrored here is in the audit journal
+    Given an audit journal is configured
+    When a peer's list revokes an agent bound here
+    Then the journal holds one line naming the peer as the actor, and a journal that refuses it leaves the mirror in force and says so

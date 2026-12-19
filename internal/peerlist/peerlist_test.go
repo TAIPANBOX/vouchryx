@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -263,5 +264,108 @@ func TestOneSubjectAtManyMomentsIsHandedOnOnceAtTheLatest(t *testing.T) {
 	s.write(t, sign(t, s.k, s.now.Unix(), es...))
 	if r := s.read(); len(r.New) != 1 || r.New[0].IssuedBefore != s.now.Unix() {
 		t.Fatalf("one subject at thirty moments was handed on as %+v", r.New)
+	}
+}
+
+// Opening the file never blocks, whatever the path names: a FIFO with no
+// writer opens at once (and its descriptor is then refused).
+func TestOpeningAFIFOForReadingDoesNotBlock(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip("no FIFO here:", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		f, err := openForRead(fifo)
+		if err == nil {
+			_ = f.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("a FIFO could not be opened to be judged: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("opening a FIFO with no writer blocked")
+	}
+}
+
+// A carrier that swaps a FIFO in and out under the same name, as fast as it
+// can, never blocks the reader: the type is judged on the descriptor opened,
+// not on a stat taken before the open.
+func TestAFIFOSwappedUnderTheReaderNeverBlocksIt(t *testing.T) {
+	s := newStand(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "forge.jws")
+	fifo := filepath.Join(dir, "fifo")
+	regular := filepath.Join(dir, "regular")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip("no FIFO here:", err)
+	}
+	stop := make(chan struct{})
+	var swaps sync.WaitGroup
+	swaps.Add(1)
+	go func() {
+		defer swaps.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if i%2 == 0 {
+				_ = os.WriteFile(regular, []byte("x"), 0o600)
+				_ = os.Rename(regular, path)
+			} else {
+				_ = os.Remove(fifo)
+				_ = syscall.Mkfifo(fifo, 0o600)
+				_ = os.Rename(fifo, path)
+			}
+		}
+	}()
+	l := New(peerIss, path)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 3000; i++ {
+			l.ReadSignedFile(s.keys, s.now)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a FIFO swapped in under the reader blocked it")
+	}
+	close(stop)
+	swaps.Wait()
+}
+
+// A token's entry that also names its subject, with no moment, revokes the
+// token and not the subject, so it is not handed on to be mirrored; one with a
+// moment is the subject's revocation at the peer, and is.
+func TestATokensEntryNamingItsSubjectIsNotHandedOnAsTheSubjects(t *testing.T) {
+	s := newStand(t)
+	exp := s.now.Add(time.Hour).Unix()
+	s.write(t, sign(t, s.k, s.now.Unix(),
+		entry{"jti": "tok-1", "subject": edge, "expires": exp},
+		entry{"jti": "tok-2", "subject": "agent://forge.example/agents/other", "issued_before": s.now.Unix(), "expires": exp}))
+	r := s.read()
+	if r.Err != nil || r.Entries != 2 {
+		t.Fatalf("control: the list was not read: %+v", r)
+	}
+	if len(r.New) != 1 || r.New[0].Subject != "agent://forge.example/agents/other" {
+		t.Fatalf("handed on %+v, want only the entry with a moment", r.New)
+	}
+}
+
+// An entry already expired matches no token and is not handed on.
+func TestAnExpiredSubjectEntryIsNotHandedOn(t *testing.T) {
+	s := newStand(t)
+	s.write(t, sign(t, s.k, s.now.Unix(),
+		entry{"subject": edge, "issued_before": s.now.Unix() - 120, "expires": s.now.Unix()}))
+	if r := s.read(); r.Err != nil || len(r.New) != 0 {
+		t.Fatalf("an expired entry was handed on: %+v", r)
 	}
 }

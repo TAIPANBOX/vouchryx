@@ -333,8 +333,14 @@ func FromEnv() (Config, error) {
 		return c, err
 	}
 	rawReload, setReload := os.LookupEnv(PeerRevocationsReloadVar)
-	if setReload && len(c.PeerRevocations) == 0 {
-		return c, fmt.Errorf("%s is set and no peer site is configured; a setting nothing reads is refused "+
+	read := 0
+	for _, p := range c.PeerRevocations {
+		if !p.Unread {
+			read++
+		}
+	}
+	if setReload && read == 0 {
+		return c, fmt.Errorf("%s is set and no peer site's list is read here; a setting nothing reads is refused "+
 			"rather than ignored", PeerRevocationsReloadVar)
 	}
 	if c.PeerListReload, err = peerListReloadFromEnv(rawReload, setReload); err != nil {

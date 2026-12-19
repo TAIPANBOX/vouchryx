@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-788-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-863-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -694,6 +694,16 @@ read it, so what this site already issued that agent stops at every door that
 polls this site's list too (`revoked_by: peer:$FORGE` on the event). A site
 that decides not to read a peer's list says so: `VOUCHRYX_PEER_REVOCATIONS="$FORGE|unread"`.
 
+The carrier runs as its own process or container beside the cloud's vouchryx,
+the only one of the two with a route to the forge, and the two share the
+directory the file is in: the carrier writes it mode 0644 by rename, so
+vouchryx, running as another user, needs only to traverse the directory and
+read the file. One directory may hold several peers' files, one file per peer
+(two peers naming one file refuse the start); a carrier stopped mid-write leaves
+a `.<file>.peer-sync-*` temporary, which the next carrier for that file removes
+at its start. The peer's list is asked about the forge's own name for its
+agent, never this site's id for it.
+
 **Stopping an agent is one call**, and so is letting it back:
 
 ```bash
@@ -810,10 +820,12 @@ invariant 39), a file of this service's own, one line per action:
 {"schema":"vouchryx/audit/v1","ts":"2026-12-18T10:00:00.123456789Z","action":"ban","outcome":"applied","subject":"user://acme/bob","actor":"user://acme/alice","reason":"left the company","key":"key:3f9a0c11d2e4","issued_before":1797588000,"expires":1797591600,"durable":true}
 ```
 
-`action` is `revoke`, `ban`, `lift` or `agent_removed`; `outcome` is `applied`
-or `refused`, with `refusal` naming why. `key` is the revoke key's fingerprint,
-never the key, and is empty for a removal, whose `actor` names the
-configuration. A request that held no valid key is not recorded. The line is
+`action` is `revoke`, `ban`, `lift`, `agent_removed` or `peer_revoked` (a peer
+site's revocation mirrored onto the agent bound to it here, CLAUDE.md invariant
+37); `outcome` is `applied` or `refused`, with `refusal` naming why. `key` is
+the revoke key's fingerprint, never the key, and is empty for a removal, whose
+`actor` names the configuration, and for a mirror, whose `actor` names the
+peer (`vouchryx:peer:<iss>`). A request that held no valid key is not recorded. The line is
 written in the same step as the change to the list and the store, after both,
 and synced before the answer. A revocation the journal cannot take stays in
 force and answers 503 (`audit_not_durable` in the log) saying it is in force; a
@@ -824,10 +836,10 @@ next action, as a failed write does.
 
 ## Testing
 
-557 tests. Tier T3: these are authorization decisions where a wrong answer is
+629 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 788 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 863 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -851,7 +863,7 @@ spent jti on a token for another agent of the same peer), and both
 missed once the jti rule refused its cases first; its cases now carry a usable
 jti.
 
-**Peer revocations (invariants 36 and 37) are held by 44 named mutants, each
+**Peer revocations (invariants 36 and 37) are held by 65 named mutants, each
 killed by the test named beside it in `scripts/peer-revocation-mutants.sh`**,
 which CI runs on every pull request the same way: the door never asking the
 peer's list, asking it after the jti is spent or about this site's id alone, a
@@ -872,7 +884,17 @@ and `main` wiring none (caught by the two-binary test,
 cloud as three processes); and a peer filling this site's list: a mirror
 added beside the last instead of in its place, a raise replacing an earlier
 moment or another actor's revocation, what is remembered of a peer growing with
-every list, a subject named at many moments handed on at the last one listed.
+every list, a subject named at many moments handed on at the last one listed;
+and the review's second pass: a mirror dated before the list was installed or
+written outside the store's lock, a pending mirror not asked at the doors or
+asked about later tokens, the peer's list asked about this site's id, the file
+opened blocking, a token's entry or an expired one mirrored, a pending mirror
+never given up, the actor, reason or keys of a mirror wrong, two peers on one
+file or the interval with every peer unread accepted, the carrier sweeping
+nothing or every carrier's temporaries, a list too large signed again on every
+request, and a mirror missing from the audit journal, recorded as an operator's
+revocation, or its refused line not reported. The library-side checks of a signed list (its `typ`, its `iss`,
+the key it names) are agent-stack-go's and are mutated there, not here.
 
 **The jti replay cache's per-issuer bound (invariants 34 and 18) is held by 22
 named mutants, each killed by the test named beside it in
@@ -1110,7 +1132,29 @@ How this version works, and where each claim was run.
   here records which of this site's tokens was issued from which peer token.
   However often a peer revokes the same agent again, this site's list holds
   one mirror of it, the latest, so a peer cannot fill the list this site's
-  operators revoke on.
+  operators revoke on. While this site's list is full a mirror waits, and the
+  agent's tokens held at that moment are refused at the exchange door and at
+  Cross App Access (`mirror_pending`) until the list takes it.
+- **The two sites' clocks must agree within about half a minute.** A list
+  whose `as_of` is more than 30 seconds ahead of this site's clock is refused,
+  and one more than a minute behind is stale, so a peer whose clock runs 30
+  seconds ahead or about 50 seconds behind this one (a minute less the seconds
+  the carrier and the reread take) has every agent refused here, with
+  `peer_revocations_stale` or "too far ahead" in the log. A peer up to 30
+  seconds ahead also makes its held list count as fresh for up to 90 seconds of
+  this site's time, so a carrier that withholds the list delays a revocation by
+  up to 90 seconds, not 60.
+- **After a restart this site takes an older list within the minute.** The
+  moment of the list held is in memory, so right after a restart a carrier
+  that hands over an older signed list (still under a minute old) has it
+  installed, and a token only the newer list names is exchanged until the newer
+  one arrives: the same bound as a carrier withholding the list.
+- **Two starts inside one second can sign two lists for one moment.** Each
+  process dates its first list the second after it started, and the last moment
+  signed is not kept beside the store, so a crash loop that starts twice in one
+  second, or a clock stepped back across a restart, can sign a moment the earlier
+  process already signed with other content; a peer then holds whichever list
+  its carrier handed it last for that second.
 - **This upgrade needs one line per peer.** A `|peer` line of
   `VOUCHRYX_WORKLOAD_ISSUERS` with no `VOUCHRYX_PEER_REVOCATIONS` line refuses
   the start, naming both variables. `iss|unread` keeps the earlier behaviour
@@ -1357,7 +1401,9 @@ How this version works, and where each claim was run.
 - **A clock stepped backwards can leave a token outside a revocation.** Every
   revocation covers tokens issued at or before its second; a host clock that
   steps back between an issue and a removal (or a `POST /v1/revoke`) dates the
-  entry before the token. Keep the clock disciplined (NTP slews rather than
+  entry before the token. Stepped back across a restart, it also makes the new
+  process sign revocation lists dated at moments the old one already signed,
+  which a peer refuses as older than the one it holds until the clock catches up. Keep the clock disciplined (NTP slews rather than
   steps).
 - **A token from another issuer is judged as if minted up to 60 seconds before
   its `iat`.** An identity provider's clock may run up to 60 seconds ahead of

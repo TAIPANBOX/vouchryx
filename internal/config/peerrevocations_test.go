@@ -84,6 +84,7 @@ func TestAPeerRevocationsLineWithNoPeerRefusesToStart(t *testing.T) {
 func TestThePeerListReloadIsReadAndAMalformedOneRefusesToStart(t *testing.T) {
 	for raw, want := range map[string]time.Duration{"1": time.Second, "30": 30 * time.Second, "": DefaultPeerListReload} {
 		env := peerEnv(t, peerLine(t))
+		env[PeerRevocationsVar] = peerIss + "|/run/peers/forge.jws"
 		env[PeerRevocationsReloadVar] = raw
 		withEnv(t, env, func() {
 			c, err := FromEnv()
@@ -94,6 +95,7 @@ func TestThePeerListReloadIsReadAndAMalformedOneRefusesToStart(t *testing.T) {
 	}
 	for _, raw := range []string{"0", "31", "-1", "3s", "1.5", "9223372037", "99999999999999999999"} {
 		env := peerEnv(t, peerLine(t))
+		env[PeerRevocationsVar] = peerIss + "|/run/peers/forge.jws"
 		env[PeerRevocationsReloadVar] = raw
 		withEnv(t, env, func() {
 			if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), PeerRevocationsReloadVar) {
@@ -107,6 +109,39 @@ func TestThePeerListReloadIsReadAndAMalformedOneRefusesToStart(t *testing.T) {
 	withEnv(t, env, func() {
 		if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), PeerRevocationsReloadVar) {
 			t.Fatalf("the interval with no peer started: %v", err)
+		}
+	})
+}
+
+// The interval is read only for a list that is read: with every peer marked
+// unread it is a setting nothing reads, refused rather than ignored.
+func TestThePeerListReloadWithEveryPeerUnreadRefusesToStart(t *testing.T) {
+	env := peerEnv(t, peerLine(t))
+	env[PeerRevocationsVar] = peerIss + "|" + UnreadMarker
+	env[PeerRevocationsReloadVar] = "3"
+	withEnv(t, env, func() {
+		if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), PeerRevocationsReloadVar) {
+			t.Fatalf("the interval with every peer unread started: %v", err)
+		}
+	})
+}
+
+// One file holds one peer's list: two peers naming it would each refuse the
+// other's, so the start refuses it and names the file.
+func TestTwoPeersNamingOneFileRefuseToStart(t *testing.T) {
+	const other = "https://vouchryx.lab.example"
+	lines := peerLine(t) + "\n" + other + "|" + ourIssue + "|" + jwksFile(t, "lab-1") + "|peer"
+	env := peerEnv(t, lines)
+	env[PeerRevocationsVar] = peerIss + "|/run/peers/one.jws\n" + other + "|/run/peers/one.jws"
+	withEnv(t, env, func() {
+		if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "/run/peers/one.jws") {
+			t.Fatalf("two peers naming one file started: %v", err)
+		}
+	})
+	env[PeerRevocationsVar] = peerIss + "|/run/peers/one.jws\n" + other + "|/run/peers/two.jws"
+	withEnv(t, env, func() {
+		if _, err := FromEnv(); err != nil {
+			t.Fatalf("control: two peers with a file each refused: %v", err)
 		}
 	})
 }

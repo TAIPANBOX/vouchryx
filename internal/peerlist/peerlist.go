@@ -11,8 +11,10 @@
 // signing key, and an availability dependency on every peer in the request
 // path. The carrier fetches instead, and it can only withhold a list (the held
 // one ages from its own signed `as_of` into a refusal) or hand over an older
-// signed one (refused as backwards). It cannot remove an entry, because the
-// signature is the peer's.
+// signed one (refused as backwards while a newer one is held; after this
+// process restarts nothing is held, so an older list within the minute is taken
+// until the newer one arrives, the same bound as withholding). It cannot remove
+// an entry, because the signature is the peer's.
 //
 // # A list this site cannot vouch for refuses
 //
@@ -27,7 +29,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"sync"
 	"time"
@@ -132,6 +133,12 @@ func (l *List) ReadSignedFile(keys delegation.Set, now time.Time) Read {
 		if e.Subject == "" || e.Expires <= now.Unix() {
 			continue
 		}
+		// A token's entry that names its subject too, with no moment, is the
+		// token's revocation and not the subject's: handed on, it would revoke
+		// everything the agent bound here holds.
+		if e.IssuedBefore <= 0 {
+			continue
+		}
 		if held, ok := latest[e.Subject]; ok && held.IssuedBefore >= e.IssuedBefore {
 			continue
 		}
@@ -162,19 +169,24 @@ var ErrNotARegularFile = errors.New("not a regular file")
 // ErrTooLarge refuses a file over MaxFileBytes.
 var ErrTooLarge = errors.New("larger than a signed revocation list may be")
 
+// readCapped reads the file whole, up to the cap. It is opened without
+// blocking and judged by its descriptor, never by a stat of the path before the
+// open: the directory is the carrier's, which this service trusts with
+// nothing, a FIFO swapped in between would block the open for good, and one
+// goroutine reads every peer's file, so it would stop them all.
 func readCapped(path string) ([]byte, error) {
-	fi, err := os.Stat(path)
+	f, err := openForRead(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, ErrNotARegularFile
 	}
-	f, err := os.Open(path) // #nosec G304 -- operator-supplied path from the environment, the peer list the carrier writes
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 	if err != nil {
 		return nil, err
@@ -185,8 +197,9 @@ func readCapped(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// Check asks the held list about a peer's assertion: its jti, every name the
-// credential gives the agent (the peer's own first), and its `iat` on the
+// Check asks the held list about a peer's assertion: its jti, the names given
+// (the door gives the peer's own name for its agent, the name space the list
+// is written in), and its `iat` on the
 // peer's clock, which is the clock the peer's `issued_before` was written by.
 // A hit answers Listed at any age; otherwise the answer of the first party,
 // which is Absent on a fresh list and Stale or Never, both refusing, on a list

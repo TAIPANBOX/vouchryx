@@ -85,6 +85,24 @@ func (s *Server) recordRevocation(e revoke.Entry, a audit.Record) (listErr, stor
 	return nil, storeErr, s.appendAudit(a)
 }
 
+// recordMirror is recordRevocation for a peer's mirror (invariant 37): the
+// list takes it through Raise, in place of the earlier mirror it covers, so a
+// peer revoking its agent again and again holds one entry here, and the
+// journal takes its line in the same step (invariant 39).
+func (s *Server) recordMirror(e revoke.Entry, a audit.Record) (listErr, storeErr, auditErr error) {
+	s.storeMu.Lock()
+	defer s.storeMu.Unlock()
+	if err := s.Revs.Raise(e); err != nil {
+		return err, nil, nil
+	}
+	if s.Store != nil {
+		storeErr = s.Store.Append(e)
+	}
+	a.Outcome, a.Durable = audit.Applied, s.Store != nil && storeErr == nil
+	auditErr = s.appendAudit(a) // the mirror's line
+	return nil, storeErr, auditErr
+}
+
 // recordLift ends a standing ban: it asks whether the subject is banned and
 // whether the journal takes writes, writes the lift to the store, ends the ban
 // in memory and records it in the audit journal, all as one step against a

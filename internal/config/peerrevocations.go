@@ -55,6 +55,7 @@ func parsePeerRevocations(spec string, workloads []Issuer) ([]PeerRevocation, er
 	}
 	var out []PeerRevocation
 	lines := map[string]bool{}
+	files := map[string]string{}
 	for _, line := range splitLines(spec) {
 		iss, where, ok := strings.Cut(line, "|")
 		iss, where = strings.TrimSpace(iss), strings.TrimSpace(where)
@@ -78,6 +79,11 @@ func parsePeerRevocations(spec string, workloads []Issuer) ([]PeerRevocation, er
 				"carrier and this service cannot disagree about which file it is", PeerRevocationsVar, iss, where)
 		default:
 			p.Path = filepath.Clean(where)
+			if other, taken := files[p.Path]; taken {
+				return nil, fmt.Errorf("%s names %s for both %s and %s; a file holds one peer's list, and each "+
+					"would refuse the other's", PeerRevocationsVar, p.Path, other, iss)
+			}
+			files[p.Path] = iss
 		}
 		out = append(out, p)
 	}
