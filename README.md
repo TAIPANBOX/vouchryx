@@ -136,13 +136,13 @@ on the request path of every enforcement point at once.
 
 ## Install
 
-Pull the published image (`ghcr.io/taipanbox/vouchryx:v1.0.0`, built for
+Pull the published image (`ghcr.io/taipanbox/vouchryx:v1.0.1`, built for
 `linux/amd64` and `linux/arm64` by `.github/workflows/release.yml`, signed
 keyless and carrying an SBOM and a provenance attestation), or build from
 source.
 
 ```sh
-docker pull ghcr.io/taipanbox/vouchryx:v1.0.0
+docker pull ghcr.io/taipanbox/vouchryx:v1.0.1
 
 docker run --rm -p 4310:4310 \
   -e VOUCHRYX_ADDR=0.0.0.0:4310 \
@@ -150,7 +150,7 @@ docker run --rm -p 4310:4310 \
   -e VOUCHRYX_SIGNING_KEY=/keys/signing.pem \
   -e VOUCHRYX_TRUSTED_ISSUERS='https://idp.example.com|https://vouchryx.example.com|/keys/idp.jwks.json' \
   -v "$(pwd)/keys":/keys:ro \
-  ghcr.io/taipanbox/vouchryx:v1.0.0
+  ghcr.io/taipanbox/vouchryx:v1.0.1
 ```
 
 The three required variables are `VOUCHRYX_ISSUER`, `VOUCHRYX_SIGNING_KEY` (unless `VOUCHRYX_SIGNER=keyryx`) and
@@ -177,10 +177,10 @@ attestation and an SBOM, from the first tag on. With `cosign` and `gh`
 installed:
 
 ```sh
-cosign verify ghcr.io/taipanbox/vouchryx:v1.0.0 \
+cosign verify ghcr.io/taipanbox/vouchryx:v1.0.1 \
   --certificate-identity-regexp '^https://github.com/TAIPANBOX/vouchryx/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/taipanbox/vouchryx:v1.0.0 -R TAIPANBOX/vouchryx
+gh attestation verify oci://ghcr.io/taipanbox/vouchryx:v1.0.1 -R TAIPANBOX/vouchryx
 ```
 
 ## Configuration
@@ -732,7 +732,7 @@ refused leaves the ban standing.
 
 **Not here.** Verification, the algorithm allowlist, the DPoP proof check and
 the `act` chain are `agent-stack-go/delegation`, pinned in `go.mod` (`agent-stack-go/v2`
-v2.0.3, which carries the `keyclient` the wave-2 signing work uses). The JWS of a token this service issues is assembled by
+v2.1.0, which carries the `keyclient` the wave-2 signing work uses). The JWS of a token this service issues is assembled by
 `internal/signer` (CLAUDE.md invariant 27), which signs with the file key, or,
 with `VOUCHRYX_SIGNER=keyryx`, with the working key held by `keyclient` and
 certified by Keyryx. Keyryx's statement for that key is verified against the
@@ -1357,7 +1357,7 @@ How this version works, and where each claim was run.
   delegation tokens as the later ones. There is no lineage in a token, so
   revoking a parent by `jti` does not cascade to tokens already exchanged from
   it (revoke the party by `subject` for that).
-- **The name `vouchryx` is final** (`@decided 2026-12-18`): the image name (`ghcr.io/taipanbox/vouchryx:v1.0.0` today), the event `source` and the issuer convention keep it.
+- **The name `vouchryx` is final** (`@decided 2026-12-18`): the image name (`ghcr.io/taipanbox/vouchryx:v1.0.1` today), the event `source` and the issuer convention keep it.
 - **One process owns a revocation store** (`@decided 2026-12-18`): a second one refuses to start, and high availability is left to 2.0 (invariant 38).
 - **`scripts/the-algorithm-comes-from-the-key.sh` no longer measures anything
   here**, because the file it reads moved. It is removed rather than left
