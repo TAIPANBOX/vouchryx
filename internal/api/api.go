@@ -44,6 +44,7 @@ import (
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
 	"github.com/TAIPANBOX/agent-stack-go/v2/event"
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/numericdate"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
@@ -88,6 +89,9 @@ type Server struct {
 	Signer signer.Signer
 	Revs   *revoke.List
 	Store  RevocationStore
+	// Audit is the audit journal (invariant 39), nil with no
+	// VOUCHRYX_AUDIT_PATH.
+	Audit  AuditJournal
 	Proofs *delegation.Verifier
 	Events *event.Writer
 	// Replay is the Cross App Access jti replay cache (internal/xaa). Assumed
@@ -130,6 +134,15 @@ func (s *Server) Routes() *http.ServeMux {
 		// always ready.
 		if err := s.Signer.Ready(); err != nil {
 			refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", signingReason(err), map[string]any{"detail": err.Error()})
+			return
+		}
+		// A broken audit journal (invariant 39) is said here, where a probe
+		// or an operator looks, and is not a failed probe: tokens are still
+		// issued and revocations still made, and taking the issuer out of
+		// service for its paperwork would be an outage of its own. A restart is
+		// what brings the journal back.
+		if s.auditBroken() != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"audit_journal": "not_durable"})
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -717,20 +730,31 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "invalid_request", "unreadable_revocation_body", map[string]any{"detail": err.Error()})
 		return
 	}
+	// From here every answer is recorded in the audit journal (invariant 39):
+	// the caller holds a key and named what it asked for. A refusal changed
+	// nothing, so its record is best effort (auditRefused).
+	rec := audit.Record{
+		Action: revokeAction(body.Ban), JTI: body.JTI, Subject: body.Subject,
+		Actor: body.Actor, Reason: body.Reason, Key: keyActor,
+	}
+	refused := func(status int, code, why string, detail map[string]any) {
+		s.auditRefused(rec, why)
+		refuse(w, status, code, why, detail)
+	}
 
 	// The same two fields the tokenfuse declassify endpoint requires, for the
 	// same reason: a revocation with no actor and no reason is an outage
 	// somebody has to reconstruct from timing.
 	if body.Actor == "" || body.Reason == "" {
-		refuse(w, http.StatusBadRequest, "invalid_request", "revocation_names_no_actor_or_reason", nil)
+		refused(http.StatusBadRequest, "invalid_request", "revocation_names_no_actor_or_reason", nil)
 		return
 	}
 	if body.JTI == "" && body.Subject == "" {
-		refuse(w, http.StatusBadRequest, "invalid_request", "revocation_names_nobody", nil)
+		refused(http.StatusBadRequest, "invalid_request", "revocation_names_nobody", nil)
 		return
 	}
 	if err := banRefusal(body); err != nil {
-		refuse(w, http.StatusBadRequest, "invalid_request", "ban_names_a_subject_only", map[string]any{"detail": err.Error()})
+		refused(http.StatusBadRequest, "invalid_request", "ban_names_a_subject_only", map[string]any{"detail": err.Error()})
 		return
 	}
 	// A scoped key does only what it names, for the subjects its prefix covers,
@@ -740,7 +764,7 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 		right = config.RevokeRightBan
 	}
 	if why := key.Refusal(right, body.Subject, body.JTI != ""); why != "" {
-		refuse(w, http.StatusForbidden, "access_denied", why, map[string]any{"subject": body.Subject, "key": keyActor})
+		refused(http.StatusForbidden, "access_denied", why, map[string]any{"subject": body.Subject, "key": keyActor})
 		return
 	}
 	now := s.now()
@@ -753,7 +777,7 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 	// answer said revoked and nothing was, by the time anyone could poll
 	// for it.
 	if body.ExpiresInSec > int(config.MaxTTL/time.Second) {
-		refuse(w, http.StatusBadRequest, "invalid_request", "revocation_ttl_too_long", map[string]any{"expires_in_seconds": body.ExpiresInSec})
+		refused(http.StatusBadRequest, "invalid_request", "revocation_ttl_too_long", map[string]any{"expires_in_seconds": body.ExpiresInSec})
 		return
 	}
 	ttl := time.Duration(body.ExpiresInSec) * time.Second
@@ -772,13 +796,18 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 	if body.Subject != "" {
 		e.IssuedBefore = now.Unix()
 	}
-	listErr, storeErr := s.recordRevocation(e)
+	rec.IssuedBefore, rec.Expires = e.IssuedBefore, e.Expires
+	listErr, storeErr, auditErr := s.recordRevocation(e, rec)
 	if listErr != nil {
 		// A caller who cannot revoke because the list is full must be told
 		// something different from "your revocation is malformed": this is
 		// the operator's own list under load, not a bad request.
-		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_list_full", map[string]any{"detail": listErr.Error()})
+		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_list_full", map[string]any{"detail": listErr.Error()})
 		return
+	}
+	if auditErr != nil {
+		log.Printf("vouchryx: the %s of subject=%q jti=%q is in force and NOT in %s: %v",
+			rec.Action, body.Subject, body.JTI, audit.Var, auditErr)
 	}
 	s.emit("delegation_revoked", body.Subject, nil, map[string]any{
 		"jti":        body.JTI,
@@ -797,7 +826,16 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 		// only a durable revocation survives the restart that would reopen the
 		// incident.
 		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_not_durable",
-			map[string]any{"detail": storeErr.Error()})
+			map[string]any{"detail": storeErr.Error()}, inForce(body.Ban, e, false))
+		return
+	}
+	if auditErr != nil {
+		// In force, and on the store, and the record of who did it is not
+		// kept. The revocation stays, because ending an authority must never
+		// wait on its paperwork; the caller is not told success, because the
+		// record is part of what was asked for (invariant 39).
+		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "audit_not_durable",
+			map[string]any{"detail": auditErr.Error()}, inForce(body.Ban, e, s.Store != nil))
 		return
 	}
 	log.Printf("vouchryx: revoked: jti=%q subject=%q actor=%q reason=%q revoked_by=%q ban=%v",
@@ -1043,7 +1081,18 @@ func audienceMatches(aud any, want string) bool {
 //
 // `reason` is the same vocabulary the events use, so one grep answers the
 // question across both channels.
-func refuse(w http.ResponseWriter, status int, code, reason string, detail map[string]any) {
+//
+// said, when given, is added to the answer beside the error: a refusal of an
+// action that is nevertheless in force (a revocation the disk or the journal
+// did not take) says so, so a caller does not repeat what was done.
+func refuse(w http.ResponseWriter, status int, code, reason string, detail map[string]any, said ...map[string]any) {
+	answer := map[string]any{}
+	for _, m := range said {
+		for k, v := range m {
+			answer[k] = v
+		}
+	}
+	answer["error"] = code
 	if len(detail) > 0 {
 		keys := make([]string, 0, len(detail))
 		for k := range detail {
@@ -1055,11 +1104,11 @@ func refuse(w http.ResponseWriter, status int, code, reason string, detail map[s
 			parts = append(parts, fmt.Sprintf("%s=%v", k, detail[k]))
 		}
 		log.Printf("vouchryx: refused (%s): %s [%s]", code, reason, strings.Join(parts, " "))
-		writeJSON(w, status, map[string]any{"error": code})
+		writeJSON(w, status, answer)
 		return
 	}
 	log.Printf("vouchryx: refused (%s): %s", code, reason)
-	writeJSON(w, status, map[string]any{"error": code})
+	writeJSON(w, status, answer)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -1130,4 +1179,15 @@ func splitThree(token string) []string {
 		return nil
 	}
 	return append(parts, token[start:])
+}
+
+// inForce is what a refused answer says of a revocation that was made anyway:
+// it is on the list, the doors refuse what it names, and repeating it changes
+// nothing (revoke.List.Add takes the same revocation once).
+func inForce(ban bool, e revoke.Entry, durable bool) map[string]any {
+	said := map[string]any{"revoked": true, "expires": e.Expires, "durable": durable}
+	if ban {
+		said["banned"] = true
+	}
+	return said
 }

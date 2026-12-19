@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TAIPANBOX/vouchryx/internal/agents"
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 	"github.com/TAIPANBOX/vouchryx/internal/xaa"
@@ -362,8 +363,8 @@ type liftBody struct {
 //
 // No agent-event is written: SPEC 6.2 registers three event types for this
 // service and none of them means "a ban ended" (`delegation_revoked` would
-// count a lift as a revocation). The record of a lift is the store line and
-// the log line below, both written every time.
+// count a lift as a revocation). The record of a lift is the audit journal's
+// line (invariant 39), the store line and the log line below.
 func (s *Server) liftHandler(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	if len(s.Cfg.RevokeKeys) == 0 {
@@ -384,24 +385,49 @@ func (s *Server) liftHandler(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "invalid_request", "unreadable_lift_body", map[string]any{"detail": err.Error()})
 		return
 	}
+	// Every answer from here is recorded in the audit journal (invariant 39),
+	// a refusal on a best-effort basis because it changed nothing.
+	rec := audit.Record{Action: audit.ActionLift, Subject: body.Subject, Actor: body.Actor, Reason: body.Reason, Key: keyActor}
+	refused := func(status int, code, why string, detail map[string]any) {
+		s.auditRefused(rec, why)
+		refuse(w, status, code, why, detail)
+	}
 	if body.Subject == "" || body.Actor == "" || body.Reason == "" {
-		refuse(w, http.StatusBadRequest, "invalid_request", "lift_names_no_subject_actor_or_reason", nil)
+		refused(http.StatusBadRequest, "invalid_request", "lift_names_no_subject_actor_or_reason", nil)
 		return
 	}
 	// A scoped key lifts only if it holds the right, and only within its prefix
 	// (invariant 30); asked before the ban list, so such a key does not even
 	// learn whether a party outside its scope is banned.
 	if why := key.Refusal(config.RevokeRightLift, body.Subject, false); why != "" {
-		refuse(w, http.StatusForbidden, "access_denied", why, map[string]any{"subject": body.Subject, "key": keyActor})
+		refused(http.StatusForbidden, "access_denied", why, map[string]any{"subject": body.Subject, "key": keyActor})
 		return
 	}
-	if _, banned := s.Revs.Banned([]string{body.Subject}); !banned {
-		refuse(w, http.StatusBadRequest, "invalid_request", "subject_not_banned", map[string]any{"subject": body.Subject})
+	got := s.recordLift(revoke.Entry{Subject: body.Subject, Actor: body.Actor, Reason: body.Reason, Lift: true}, rec)
+	switch {
+	case got.NotBanned:
+		refused(http.StatusBadRequest, "invalid_request", "subject_not_banned", map[string]any{"subject": body.Subject})
 		return
-	}
-	if err := s.recordLift(revoke.Entry{Subject: body.Subject, Actor: body.Actor, Reason: body.Reason, Lift: true}); err != nil {
-		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "lift_not_durable",
-			map[string]any{"detail": err.Error(), "subject": body.Subject})
+	case got.Journal != nil:
+		// A lift gives an authority back, so it is not made while the journal
+		// cannot record it (invariant 39). A revocation is made anyway, because
+		// ending an authority must never wait on its record.
+		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "audit_not_durable",
+			map[string]any{"detail": got.Journal.Error(), "subject": body.Subject})
+		return
+	case got.Store != nil:
+		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "lift_not_durable",
+			map[string]any{"detail": got.Store.Error(), "subject": body.Subject})
+		return
+	case got.Audit != nil:
+		// The journal broke on this very write: the lift is on the store and in
+		// force, and the record of it is not kept. Said in the log and in the
+		// answer, which says the lift was made, so a caller does not repeat it;
+		// every later lift is refused until a restart.
+		log.Printf("vouchryx: the lift of subject=%q is in force and NOT in %s: %v", body.Subject, audit.Var, got.Audit)
+		refuse(w, http.StatusServiceUnavailable, "temporarily_unavailable", "audit_not_durable",
+			map[string]any{"detail": got.Audit.Error(), "subject": body.Subject},
+			map[string]any{"lifted": true, "durable": s.Store != nil})
 		return
 	}
 	log.Printf("vouchryx: ban lifted: subject=%q actor=%q reason=%q lifted_by=%q durable=%v",

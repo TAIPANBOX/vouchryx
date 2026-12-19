@@ -89,9 +89,13 @@ acting against anyone else.
    pins both codes in one test, so the two never drift towards each other;
    `TestAnAudienceOffTheAllowListIsRefusedWithInvalidTarget` pins the second)*
 
-6. **A revocation carries an actor and a reason.** One with neither is an outage
-   somebody has to reconstruct from timing. *(test:
-   `TestARevocationWithNoActorOrNoReasonIsRefused`)*
+6. **A revocation carries an actor and a reason, and the record of it outlives
+   the list entry.** One with neither is an outage somebody has to reconstruct
+   from timing, and so is one whose record expired with the entry: with
+   `VOUCHRYX_AUDIT_PATH` set, every revoke, ban, lift and agent removal is a
+   line of the audit journal, which is never compacted (invariant 39). *(test:
+   `TestARevocationWithNoActorOrNoReasonIsRefused`,
+   `TestEveryOperatorActionIsInTheJournalAfterAKill`)*
 
 7. **Revoking is not banning.** A subject revocation covers tokens issued at or
    before its moment, never after, so an operator who revokes in order to
@@ -772,7 +776,8 @@ not a convenience.
     the disk BEFORE it lifts, so a lift the disk refused answers 503 and the
     ban stands; it never un-revokes what the party held. A lift writes no
     agent-event, because SPEC 6.2's three types for this service have none for
-    a ban ending; the store line and the log line are its record. And an actor
+    a ban ending; the store line, the log line and the audit journal's line
+    (invariant 39) are its record. And an actor
     token the list revokes issues nothing (`actor_revoked`): without that, a
     revoked agent's still-unexpired credential, presented as the actor, came
     back as a delegation minted after the revocation, which the list does not
@@ -1563,6 +1568,181 @@ not a convenience.
     one store, the second refused with exit 2 naming the path; the first killed
     with SIGKILL and the next one started); mutants S11, S12, S28 and S30 to
     S33 of `scripts/store-mutants.sh`. Scenarios: `features/delegation.feature`)*
+
+39. **Every action that ends or gives back an authority is a line of the audit
+    journal, written in the same step as the action and before it is
+    answered.** `@decided 2026-12-18`: operator actions get a local,
+    append-only journal kept by this service, rather than new event types in
+    the agent-passport SPEC; no event is invented for a non-agent subject and
+    no `agent_id` is made up. `@claude 2026-12-18`: the rest is this
+    repository's design, open to reversal.
+
+    The gap it closes: `delegation_revoked` is filed under the revocation's
+    subject and `emit` drops anything that is not an `agent://` (SPEC 6.1), so
+    a revocation by `jti`, a revocation or ban of a `user://` and every lift
+    (invariant 25 writes no event for one) left only a log line, and the store
+    is operational state whose compaction deletes what has expired (invariant
+    17). `VOUCHRYX_AUDIT_PATH` names an NDJSON file (`internal/audit`), one
+    line per action, schema `vouchryx/audit/v1`: `ts` (this server's clock,
+    to the nanosecond),
+    `action` (`revoke`, `ban`, `lift`, `agent_removed`), `outcome` (`applied`
+    or `refused` with `refusal`), `jti`, `subject`, `actor`, `reason`, `key`
+    (the revoke key's fingerprint, `key:` and 12 hex characters of its
+    SHA-256, never the key; empty for a removal, whose `actor` names the
+    configuration), `issued_before`, `expires`, and `durable` (whether the
+    store took it). Applied lines: every revoke and ban the list took, every
+    lift, every agent removal the list took (invariant 35: a reload, a retry of
+    a pending removal at the moment of the removal, and the start's reconcile;
+    a removal the list refused is recorded when it takes it). Refused lines: a
+    request that held a valid revoke key and whose body was read, refused for
+    any reason after that (a missing field, a scope, a ban by `jti`, a TTL past
+    the cap, a full list, a subject not banned, a lift the store refused, a lift
+    while the journal is broken). A request with no valid key, or a body that
+    does not parse, is not recorded: nobody authenticated asked for anything.
+    A refusal's line is best effort (it changed nothing), and one the journal
+    cannot take is logged; it keeps at most 512 bytes of each free-text field
+    (`jti`, `subject`, `actor`, `reason`) and says how long the field was,
+    because a refusal costs the caller nothing and a valid key, however
+    narrow, could otherwise write a line the size of the body cap on every
+    request into the volume the store shares.
+
+    **The ordering is the store's.** The line is appended inside the same
+    `storeMu` critical section as the list and the store (internal/api/store.go),
+    after both, so the journal and the state agree against a compaction, and
+    `durable` says what the store did. `Append` writes one line and syncs it
+    before it returns, and the first failed write breaks the journal: every
+    later append is refused, so a torn line is always the last one, and only a
+    restart brings it back (the journal is never rewritten, so no compaction
+    can). **What a failed write does to the answer:** a revocation, ban or
+    removal stays in force (ending an authority never waits on its record) and
+    a revocation answers 503 `temporarily_unavailable` with the log reason
+    `audit_not_durable` (a store failure on the same request wins with
+    `revocation_not_durable`); either 503 says beside the error that the
+    revocation is in force (`revoked: true`, `banned: true` for a ban,
+    `expires`, `durable`), so a caller does not repeat it, and a repeat
+    changes nothing: `revoke.List.Add` holds the same revocation (same `jti`
+    and `subject`, same actor and reason) once, as the entry that covers both,
+    so retries neither grow the list nor fill it. A removal's failure is in
+    the pass's `AuditErr` and the log. A lift gives an authority back, so it
+    asks first and is refused with 503 `audit_not_durable` while the journal
+    is broken, before anything is written; whether the subject is banned and
+    whether the journal takes writes are asked inside the lift's `storeMu`
+    step, so two lifts of one subject at once make and record one lift. A lift
+    whose own line is the first write to fail is in force (the store has it,
+    and memory agrees with the store) and answers 503 `audit_not_durable`
+    with `lifted: true`, said in the log. `/healthz` stays ready while the
+    journal is broken (tokens are still issued) and says
+    `audit_journal: not_durable` in its body.
+
+    **A crash between the two syncs** is the one way an action is in force
+    without its line: the store's line is synced, the process dies before the
+    journal's is, and the restart restores the action from the store with no
+    line for it. No caller was answered, so "before it is answered" holds, and
+    README Limits says it.
+
+    **The journal is the file its path names, for as long as this runs.**
+    Before every append `Append` asks that the path still names the open file
+    (`os.SameFile` of the descriptor and an `Lstat` of the path), so a journal
+    removed, renamed by a rotation or replaced while this runs breaks the
+    journal at the next action, exactly like a failed write, instead of
+    taking lines into a file nobody will read.
+
+    **The file is this service's own.** `audit.Open` refuses a path that is
+    not a regular file (`Lstat`, and the open itself with `O_NOFOLLOW`, so a
+    symlink is refused, and the opened file must be the one the path names),
+    a file others can reach, a file another user owns, a directory others can
+    write without the sticky bit, and a journal another process holds (an
+    exclusive `flock` on the file itself, held for the process's life; the
+    file is never replaced, so the lock cannot be stranded). A new file is
+    created mode 600; an existing one may also be reachable by its group,
+    which the startup log says, because a volume mounted with a group (a
+    Kubernetes `fsGroup`) gives every file on it the group's bits, and others
+    may not (the journal names people and incidents, which invariant 21 keeps
+    off the public list). A new file's directory is synced. A last line that
+    does not end in a newline is a write that died before its sync returned
+    and is cut off at the start, judged by a size read under the lock, and
+    said. The journal opens after the store is this process's own and
+    before the start's reconcile, whose revocations it records. A value with
+    spaces around it, one naming a directory, or one that is another file this
+    service owns (the store, its `.lock` and `.enrolled`, the events file, the
+    signing key, the agents file, the published keys) refuses the start,
+    compared as the filesystem reads the paths (absolute, the directory's
+    symlinks followed) and, where both files exist, as files (`os.SameFile`
+    in `audit.Open`, before anything is cut, so a hard link is caught and the
+    other file left as it was), and so does one `audit.Open` refuses
+    (invariant 8). Unset, the startup log says
+    operator actions have no durable record. Nothing serves the journal: no
+    route reads it. It grows without bound by design; rotating it is the
+    operator's (README Limits).
+    *(gate: `scripts/every-list-change-is-audited.sh`, which discovers every
+    function in a non-test file under `cmd` and `internal` that calls
+    `.Revs.Add(` or `.Revs.Lift(` and requires `.appendAudit(` on a later line
+    of the same function outside a comment and `.storeMu.Lock()` on an earlier
+    one, and refuses the list used any way but a method call on it (taken into
+    a variable of its own, handed to another function, returned); ten cases in
+    `gates-have-teeth.sh` (one per function, a record left only in a comment,
+    a change outside `storeMu`, an alias, the list handed on, a change from
+    another package, nothing left to judge, a non-fault). Mutants:
+    `scripts/audit-mutants.sh`, A1 to A59, each planted alone and required to
+    fail the test named beside it on an assertion, run by CI on every pull
+    request, three teeth cases; the `O_NOFOLLOW` on the open is held by
+    reading, because the window it closes cannot be reached without a race.
+    Tests: `TestAnAppendedRecordIsOnTheDiskAsOneWholeLine`,
+    `TestANewJournalIsMode600`, `TestAJournalOthersCanReachIsRefusedAndGroupAccessIsSaid`,
+    `TestAJournalOfAnotherUserIsRefused`,
+    `TestADirectoryOthersCanWriteIsRefusedUnlessSticky`,
+    `TestAJournalNoLongerAtItsPathBreaksAtTheNextWrite`,
+    `TestAFileSwappedInAfterTheOpenIsRefused`,
+    `TestAJournalThatIsAnotherOwnedFileUnderAnyNameIsRefused`,
+    `TestTheTailIsJudgedUnderTheLock`,
+    `TestAPathThatIsNotARegularFileIsRefused`,
+    `TestASecondOpenOfTheSameJournalIsRefusedUntilTheFirstCloses`,
+    `TestAReopenKeepsEveryEarlierLine`,
+    `TestAFailedWriteBreaksTheJournalForEveryLaterWrite`,
+    `TestAClosedJournalTakesNoWrite`,
+    `TestAJournalCutAtEveryByteKeepsExactlyItsWholeLines`,
+    `TestALongTornLineIsCutToTheLastWholeLine` (`internal/audit`);
+    `TestTheAuditPathIsReadAndOptional`,
+    `TestAnAuditPathThatIsAnotherOwnedFileOrMalformedRefusesToStart`,
+    `TestTheAuditPathIsNeverTheSigningKey`,
+    `TestAnAuditPathThatIsTheStoreUnderAnotherSpellingRefusesToStart` (`internal/config`);
+    `TestTheSameRevocationRepeatedIsHeldOnce`,
+    `TestAFullListStillTakesARepeatOfWhatItHolds` (`internal/revoke`);
+    `TestARevocationByJTIIsInTheAuditJournal`,
+    `TestABanOfAPersonIsInTheAuditJournalAndSaysItIsDurable`,
+    `TestARevocationTheStoreRefusedIsRecordedAsNotDurable`,
+    `TestALiftIsInTheAuditJournal`,
+    `TestARefusedActionIsRecordedWithWhyAndAnUnauthenticatedOneIsNot`,
+    `TestARemovedAgentIsInTheAuditJournal`,
+    `TestARevocationTheJournalRefusedStaysInForceAndAnswers503`,
+    `TestALiftIsNotMadeWhileTheJournalIsBroken`,
+    `TestALiftWhoseOwnRecordFailedIsInForceAndSaysSo`,
+    `TestARemovalTheJournalRefusedIsInForceAndSaysSo`,
+    `TestAPendingRemovalIsRecordedWhenTheListTakesIt`,
+    `TestARetriedRemovalTheJournalRefusedIsReportedByThePass`,
+    `TestARevocationNotRecordedSaysItIsInForceAndARepeatIsHeldOnce`,
+    `TestARevocationTheStoreRefusedSaysItIsInForce`,
+    `TestALiftWhoseRecordFailedSaysItWasLifted`,
+    `TestARemovalTheStoreRefusedIsRecordedAsNotDurable`,
+    `TestTwoLiftsAtOnceRecordOneLift`, `TestARefusedLineCutsItsFreeText`,
+    `TestALineIsStampedToTheNanosecond`,
+    `TestTheHealthRouteSaysTheJournalIsBroken`,
+    `TestNothingServedCarriesTheJournal` (`internal/api`, the last a control);
+    `TestTheStartupLogSaysOperatorActionsHaveNoDurableRecordWithoutAJournal`,
+    `TestAnAuditJournalThatCannotBeOpenedRefusesTheStart`,
+    `TestARemovalFoundAtTheStartIsInTheAuditJournal`,
+    `TestAPassWhoseRemovalTheJournalRefusedSaysSo`,
+    `TestAJournalThatIsAHardLinkToTheStoreRefusesTheStart`,
+    `TestAJournalItsGroupCanReachStartsAndSaysSo` (`cmd/vouchryx`);
+    `TestEveryOperatorActionIsInTheJournalAfterAKill` (`internal/manifest`,
+    the built binary: a revocation by `jti`, a ban and a lift of a person, a
+    SIGKILL, a second start that keeps the lines and appends after them),
+    `TestAJournalRemovedWhileTheBinaryRunsRefusesTheNextLift` (the journal
+    renamed away under the running binary: the ban answers 503 saying it is in
+    force, the lift is refused, nothing reaches the moved file),
+    `TestAJournalThatIsTheStoreThroughALinkRefusesTheBinary`. Red
+    first on the assertions in CI over a scaffold with the new names and none
+    of the rules (the PR names the run). Scenarios: `features/audit.feature`)*
 
 ## Distribution
 

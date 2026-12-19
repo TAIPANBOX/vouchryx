@@ -3,6 +3,7 @@ package api
 import (
 	"sync"
 
+	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 )
 
@@ -65,35 +66,63 @@ type StoreCompaction struct {
 	RecordErr error
 }
 
-// recordRevocation puts e on the list and then on the store, as one step
-// against a compaction. listErr is the list's refusal, after which nothing
-// was written; storeErr is the store's, after which e is in force here and not
-// on disk (invariant 17).
-func (s *Server) recordRevocation(e revoke.Entry) (listErr, storeErr error) {
+// recordRevocation puts e on the list, then on the store, then a's line in the
+// audit journal, as one step against a compaction. listErr is the list's
+// refusal, after which nothing was written; storeErr is the store's, after
+// which e is in force here and not on disk (invariant 17); auditErr is the
+// journal's, after which e is in force and the record of it is not kept
+// (invariant 39).
+func (s *Server) recordRevocation(e revoke.Entry, a audit.Record) (listErr, storeErr, auditErr error) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	if err := s.Revs.Add(e); err != nil {
-		return err, nil
+		return err, nil, nil
 	}
 	if s.Store != nil {
 		storeErr = s.Store.Append(e)
 	}
-	return nil, storeErr
+	a.Outcome, a.Durable = audit.Applied, s.Store != nil && storeErr == nil
+	return nil, storeErr, s.appendAudit(a)
 }
 
-// recordLift writes a lift to the store and then ends the ban in memory, as
-// one step against a compaction. A lift the store refuses lifts nothing
-// (invariant 25).
-func (s *Server) recordLift(e revoke.Entry) error {
+// recordLift ends a standing ban: it asks whether the subject is banned and
+// whether the journal takes writes, writes the lift to the store, ends the ban
+// in memory and records it in the audit journal, all as one step against a
+// compaction and against another lift. Asked inside the step, so two lifts of
+// one subject at once record one lift and one refusal, and no lift slips past
+// a journal that broke while it waited. A lift the store refuses lifts nothing
+// (invariant 25); a lift the journal refuses is in force, and Audit says so.
+func (s *Server) recordLift(e revoke.Entry, a audit.Record) liftOutcome {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
+	if _, banned := s.Revs.Banned([]string{e.Subject}); !banned {
+		return liftOutcome{NotBanned: true}
+	}
+	if err := s.auditBroken(); err != nil {
+		return liftOutcome{Journal: err}
+	}
 	if s.Store != nil {
 		if err := s.Store.Append(e); err != nil {
-			return err
+			return liftOutcome{Store: err}
 		}
 	}
 	s.Revs.Lift(e.Subject)
-	return nil
+	a.Outcome, a.Durable = audit.Applied, s.Store != nil
+	return liftOutcome{Audit: s.appendAudit(a)}
+}
+
+// liftOutcome is what recordLift did. Only Audit leaves the lift in force.
+type liftOutcome struct {
+	// NotBanned: the subject has no standing ban; nothing was written.
+	NotBanned bool
+	// Journal: the journal was already broken; nothing was written, because a
+	// lift gives an authority back and one with no record is the action the
+	// journal exists to keep (invariant 39).
+	Journal error
+	// Store: the store refused the lift, which lifted nothing.
+	Store error
+	// Audit: the lift is in force and its record is not kept.
+	Audit error
 }
 
 // CompactStore compacts the revocation store when it is due (revoke.Store.Due),

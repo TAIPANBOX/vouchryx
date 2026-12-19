@@ -144,7 +144,7 @@ fault "replay mutants: a comment beside the mutated text" \
 unset REPLAY_MUTANTS
 
 fault "refusals: one routed around the funnel, so nobody outside sees it" \
-  internal/api/api.go 'refuse(w, http.StatusBadRequest, "invalid_request", "revocation_names_nobody", nil)' 'writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})' \
+  internal/api/api.go 'refused(http.StatusBadRequest, "invalid_request", "revocation_names_nobody", nil)' 'writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})' \
   fail ./scripts/every-refusal-reaches-the-operator.sh
 
 # The same fault, but in the OTHER file the gate reads: proof that widening
@@ -439,6 +439,66 @@ fault "store mutants: a comment beside the mutated text" \
   internal/revoke/store.go '// sweepTemps removes what a compaction cut short' '// sweepTemps removes (only) what a compaction cut short' \
   pass ./scripts/store-mutants.sh
 unset STORE_MUTANTS
+
+# The audit journal's named mutants (invariant 39), the same three cases: A20
+# alone, so each case runs one package's tests.
+export AUDIT_MUTANTS=A20
+fault "audit mutants: the named test stops checking what its mutant breaks" \
+  internal/audit/audit_test.go '			t.Errorf("a journal of mode %o opened: %v", mode, err)' '			_ = mode' \
+  fail ./scripts/audit-mutants.sh
+
+fault "audit mutants: the mutated text moved, so the mutant measures nothing" \
+  internal/audit/audit.go '	if perm := fi.Mode().Perm(); perm&0o007 != 0 {' '	if perm := fi.Mode().Perm(); 0 != perm&0o007 {' \
+  fail ./scripts/audit-mutants.sh
+
+fault "audit mutants: a comment beside the mutated text" \
+  internal/audit/audit.go '// usable is the open-time check on what the path names.' '// usable is the open-time check (kind and mode) on what the path names.' \
+  pass ./scripts/audit-mutants.sh
+unset AUDIT_MUTANTS
+
+# Every change to the revocation list is recorded in the audit journal in the
+# same step (invariant 39): one case per function that changes it, a record
+# left only in a comment, a change outside storeMu, the list taken into a
+# variable of its own, no change left to judge, and a non-fault.
+fault "audit: a revocation changes the list and records nothing" \
+  internal/api/store.go '	return nil, storeErr, s.appendAudit(a)' '	return nil, storeErr, nil' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: a lift changes the ban set and records nothing" \
+  internal/api/store.go '	return liftOutcome{Audit: s.appendAudit(a)}' '	return liftOutcome{}' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: an agent's removal changes the list and records nothing" \
+  internal/api/quarantine.go '	if err := s.appendAudit(audit.Record{' '	if err := s.skipAudit(audit.Record{' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: the record survives only as a comment" \
+  internal/api/store.go '	return nil, storeErr, s.appendAudit(a)' '	return nil, storeErr, nil // s.appendAudit(a)' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: a removal changes the list outside storeMu" \
+  internal/api/quarantine.go $'\ts.storeMu.Lock()\n\tdefer s.storeMu.Unlock()\n\tsrc := s.Cfg.AgentsSource()' $'\tsrc := s.Cfg.AgentsSource()' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: the list is taken into a variable of its own" \
+  internal/api/store.go '	snapshot := s.Revs.Snapshot(s.now())' $'\trevs := s.Revs\n\tsnapshot := revs.Snapshot(s.now())' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: the list is handed to another function" \
+  internal/api/store.go '	snapshot := s.Revs.Snapshot(s.now())' '	snapshot := snapshotOf(s.Revs, s.now())' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: another package changes the list and records nothing" \
+  cmd/vouchryx/main.go '		logRemovals(rec)' $'\t\tlogRemovals(rec)\n\t\t_ = srv.Revs.Lift("user://acme/bob")' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault_all_multi "audit: no change to the list is left to judge" \
+  "internal/api/api.go internal/api/agents.go internal/api/quarantine.go internal/api/store.go internal/api/xaa.go" 's.Revs.' 's.List.' \
+  fail ./scripts/every-list-change-is-audited.sh
+
+fault "audit: an unrelated comment beside a record" \
+  internal/api/store.go '	return nil, storeErr, s.appendAudit(a)' '	return nil, storeErr, s.appendAudit(a) // recorded' \
+  pass ./scripts/every-list-change-is-audited.sh
 
 # Rule 4 (invariant 34): a verified workload names only the agent bound to the
 # issuer that verified it.

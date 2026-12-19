@@ -2,7 +2,9 @@ package revoke
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -211,5 +213,102 @@ func TestThePublicFormDropsTheAuditHalfAndIsNeverNil(t *testing.T) {
 		if string(out) != "[]" {
 			t.Errorf("%s input is served as %s, want []", name, out)
 		}
+	}
+}
+
+// A caller that repeats a revocation it was not told succeeded (an answer of
+// 503 for a revocation in force) must not grow the list: the same revocation
+// by the same actor for the same reason is held once, as the entry that
+// covers both, and a full list still takes the repeat.
+func TestTheSameRevocationRepeatedIsHeldOnce(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	l := NewWithClock(func() time.Time { return now })
+	first := Entry{Subject: "user://acme/bob", IssuedBefore: 1_000, Expires: 4_600, Actor: "user://acme/op", Reason: "incident 7"}
+	for i := int64(0); i < 5; i++ {
+		e := first
+		e.IssuedBefore += i
+		e.Expires += i
+		if err := l.Add(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := l.Active(now)
+	if len(got) != 1 || got[0].IssuedBefore != 1_004 || got[0].Expires != 4_604 {
+		t.Fatalf("five repeats are held as %+v, want one entry covering all five", got)
+	}
+	// A repeat that covers less changes nothing: the longer entry stays.
+	short := first
+	short.Expires = 2_000
+	if err := l.Add(short); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Active(now); len(got) != 1 || got[0].Expires != 4_604 {
+		t.Fatalf("a shorter repeat replaced the longer entry: %+v", got)
+	}
+	// A ban of the same subject for the same cause is the revocation and a
+	// ban: it replaces the plain entry and the subject is banned.
+	ban := first
+	ban.IssuedBefore, ban.Expires, ban.Ban = 1_010, 4_610, true
+	if err := l.Add(ban); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Active(now); len(got) != 1 || !got[0].Ban {
+		t.Fatalf("the ban is held as %+v", got)
+	}
+	if _, banned := l.Banned([]string{first.Subject}); !banned {
+		t.Fatal("the subject is not banned")
+	}
+	// A plain revocation repeated after the ban does not undo the ban.
+	if err := l.Add(first); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Active(now); len(got) != 1 || !got[0].Ban {
+		t.Fatalf("a plain repeat after the ban is held as %+v", got)
+	}
+	// A ban with exactly the times of a plain revocation already held is
+	// still a ban: the plain entry does not cover it.
+	fresh := NewWithClock(func() time.Time { return now })
+	if err := fresh.Add(first); err != nil {
+		t.Fatal(err)
+	}
+	same := first
+	same.Ban = true
+	if err := fresh.Add(same); err != nil {
+		t.Fatal(err)
+	}
+	if _, banned := fresh.Banned([]string{first.Subject}); !banned {
+		t.Fatal("a ban with the times of a plain revocation already held did not ban")
+	}
+	// Another reason, another actor or another token is another revocation.
+	other := first
+	other.Reason = "incident 8"
+	byJTI := Entry{JTI: "tok-1", Expires: 4_600, Actor: first.Actor, Reason: first.Reason}
+	if err := l.Add(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Add(byJTI); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Active(now); len(got) != 3 {
+		t.Fatalf("three distinct revocations are held as %d entries", len(got))
+	}
+}
+
+func TestAFullListStillTakesARepeatOfWhatItHolds(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	l := NewWithClock(func() time.Time { return now })
+	for i := 0; i < MaxEntries; i++ {
+		if err := l.Add(Entry{JTI: "tok-" + strconv.Itoa(i), Expires: 4_600, Actor: "a", Reason: "r"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Add(Entry{JTI: "tok-new", Expires: 4_600, Actor: "a", Reason: "r"}); !errors.Is(err, ErrListFull) {
+		t.Fatalf("a full list took a new revocation: %v", err)
+	}
+	if err := l.Add(Entry{JTI: "tok-7", Expires: 4_601, Actor: "a", Reason: "r"}); err != nil {
+		t.Fatalf("a full list refused a repeat of what it holds: %v", err)
+	}
+	if got := l.Active(now); len(got) != MaxEntries {
+		t.Fatalf("the repeat changed the count to %d", len(got))
 	}
 }
