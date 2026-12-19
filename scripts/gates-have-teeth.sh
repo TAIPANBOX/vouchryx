@@ -333,6 +333,25 @@ fault "peer lists: an unrelated comment beside the list check" \
   internal/api/agents.go 'if reason, detail := s.peerListRefusal(cred.peer, []string{cred.peer.Subject}, now); reason != "" {' 'if reason, detail := s.peerListRefusal(cred.peer, []string{cred.peer.Subject}, now); reason != "" { // asked' \
   pass ./scripts/peer-exchange-asks-the-peer-list.sh
 
+# The 1.0 surface (compat/1.0.json, estate-gates C19). A frozen route renamed
+# in the code, a frozen variable the doc stops naming, and a manifest that
+# freezes nothing must each go red; an unrelated edit must not.
+fault "compat: a frozen route is renamed in the code" \
+  internal/api/api.go 'mux.HandleFunc("POST /v1/revoke/lift"' 'mux.HandleFunc("POST /v1/revoke/unban"' \
+  fail ./scripts/compat-surface.sh
+
+fault_all "compat: the doc stops naming a frozen variable" \
+  COMPATIBILITY.md '`VOUCHRYX_AUDIT_PATH`' '`VOUCHRYX_JOURNAL`' \
+  fail ./scripts/compat-surface.sh
+
+fault "compat: the manifest freezes nothing" \
+  compat/1.0.json '"frozen": {' '"frozen": {}, "was": {' \
+  fail ./scripts/compat-surface.sh
+
+fault "compat: an unrelated status wording changes" \
+  compat/1.0.json '"status": "frozen at 1.0.0' '"status": "Frozen at 1.0.0' \
+  pass ./scripts/compat-surface.sh
+
 fault "base images: a FROM loses its digest and falls back to a moving tag" \
   Dockerfile 'golang@sha256:08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c' 'golang:1.27' \
   fail ./scripts/base-images-pinned-by-digest.sh

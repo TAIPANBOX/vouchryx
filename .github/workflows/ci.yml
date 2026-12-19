@@ -85,6 +85,8 @@ jobs:
         run: ./scripts/issuer-keys-come-from-the-source.sh
       - name: the Dockerfile's base images are pinned by digest
         run: ./scripts/base-images-pinned-by-digest.sh
+      - name: the 1.0 compatibility surface is in the code and the doc
+        run: ./scripts/compat-surface.sh
       - name: the gates have teeth
         run: ./scripts/gates-have-teeth.sh
 

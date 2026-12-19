@@ -1325,7 +1325,7 @@ How this version works, and where each claim was run.
   delegation tokens as the later ones. There is no lineage in a token, so
   revoking a parent by `jti` does not cascade to tokens already exchanged from
   it (revoke the party by `subject` for that).
-- **The name `vouchryx` is final** (`@decided 2026-12-18`): the image `ghcr.io/taipanbox/vouchryx`, the event `source` and the issuer convention keep it.
+- **The name `vouchryx` is final** (`@decided 2026-12-18`): the image name (`ghcr.io/taipanbox/vouchryx:v1.0.0` today), the event `source` and the issuer convention keep it.
 - **One process owns a revocation store** (`@decided 2026-12-18`): a second one refuses to start, and high availability is left to 2.0 (invariant 38).
 - **`scripts/the-algorithm-comes-from-the-key.sh` no longer measures anything
   here**, because the file it reads moved. It is removed rather than left
