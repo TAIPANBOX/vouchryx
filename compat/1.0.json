@@ -1,0 +1,143 @@
+{
+  "schema": "taipanbox.dev/compat/v1",
+  "repo": "TAIPANBOX/vouchryx",
+  "major": 1,
+  "status": "frozen at 1.0.0 (2026-12-19): the surface below is the promise of this major. COMPATIBILITY.md is the human form and names every entry; scripts/compat-surface.sh holds both halves.",
+  "doc": "COMPATIBILITY.md",
+  "frozen": {
+    "http.routes": [
+      "POST /v1/token",
+      "POST /v1/revoke",
+      "POST /v1/revoke/lift",
+      "GET /v1/revocations",
+      "GET /v1/revocations.jws",
+      "GET /.well-known/jwks.json",
+      "GET /.well-known/oauth-authorization-server",
+      "GET /healthz"
+    ],
+    "token.grant_types": [
+      "urn:ietf:params:oauth:grant-type:token-exchange",
+      "client_credentials",
+      "urn:ietf:params:oauth:grant-type:jwt-bearer"
+    ],
+    "agent_token": [
+      "at+jwt",
+      "ES256",
+      "client_id",
+      "auth_src",
+      "enrolment-key",
+      "unit",
+      "org",
+      "cnf",
+      "jkt",
+      "DPoP"
+    ],
+    "revocations.public": [
+      "as_of",
+      "revocations",
+      "jti",
+      "subject",
+      "issued_before",
+      "expires"
+    ],
+    "refusal.codes": [
+      "invalid_grant",
+      "invalid_scope",
+      "invalid_target",
+      "invalid_client",
+      "unauthorized_client",
+      "invalid_request",
+      "unsupported_grant_type",
+      "server_error",
+      "revocation_not_authorised",
+      "revocation_not_durable"
+    ],
+    "store.members": [
+      "jti",
+      "subject",
+      "issued_before",
+      "expires",
+      "actor",
+      "reason",
+      "ban",
+      "lift"
+    ],
+    "enrolled.members": [
+      "enrolled",
+      "pending"
+    ],
+    "events.types": [
+      "delegation_issued",
+      "delegation_denied",
+      "delegation_revoked"
+    ],
+    "env": [
+      "VOUCHRYX_ADDR",
+      "VOUCHRYX_ISSUER",
+      "VOUCHRYX_SIGNING_KEY",
+      "VOUCHRYX_TRUSTED_ISSUERS",
+      "VOUCHRYX_TTL_SECONDS",
+      "VOUCHRYX_EVENTS_PATH",
+      "VOUCHRYX_REVOKE_KEYS",
+      "VOUCHRYX_REVOCATIONS_PATH",
+      "VOUCHRYX_CLIENTS",
+      "VOUCHRYX_RESOURCES",
+      "VOUCHRYX_XAA_REQUIRE_DPOP",
+      "VOUCHRYX_ALLOWED_AUDIENCES",
+      "VOUCHRYX_AGENTS",
+      "VOUCHRYX_AGENTS_FILE",
+      "VOUCHRYX_WORKLOAD_ISSUERS",
+      "VOUCHRYX_JWKS_RELOAD_SECONDS",
+      "VOUCHRYX_SIGNING_KEYS_PUBLISHED",
+      "VOUCHRYX_SIGNER",
+      "VOUCHRYX_KEYRYX_URL",
+      "VOUCHRYX_KEYRYX_CONSUMER",
+      "VOUCHRYX_KEYRYX_SOCKET",
+      "VOUCHRYX_KEYRYX_CREDENTIAL_FILE",
+      "VOUCHRYX_KEYRYX_ROOT_PIN",
+      "VOUCHRYX_PEER_REVOCATIONS",
+      "VOUCHRYX_PEER_REVOCATIONS_RELOAD_SECONDS",
+      "VOUCHRYX_AUDIT_PATH",
+      "VOUCHRYX_AGENTS_RELOAD_SECONDS"
+    ]
+  },
+  "where": {
+    "http.routes": [
+      "internal/api/api.go"
+    ],
+    "token.grant_types": [
+      "internal/api"
+    ],
+    "agent_token": [
+      "internal/api",
+      "internal/signer",
+      "internal/agents"
+    ],
+    "revocations.public": [
+      "internal/revoke",
+      "internal/api"
+    ],
+    "refusal.codes": [
+      "internal/api",
+      "internal/xaa"
+    ],
+    "store.members": [
+      "internal/revoke"
+    ],
+    "enrolled.members": [
+      "internal/revoke"
+    ],
+    "events.types": [
+      "internal/api"
+    ],
+    "env": [
+      "internal/config",
+      "cmd/vouchryx"
+    ]
+  },
+  "additive": "COMPATIBILITY.md, section \"Additive within a major\"",
+  "not_promised": "COMPATIBILITY.md, section \"Not promised\"",
+  "library_held": {
+    "revocations.jws typ": "vouchryx-revocations+jwt is agent-stack-go's delegation.RevocationListTyp (v2.1.0); this repository signs with it and the library's own tests hold the value."
+  }
+}
