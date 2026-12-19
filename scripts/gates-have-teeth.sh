@@ -353,7 +353,7 @@ fault "compat: an unrelated status wording changes" \
   pass ./scripts/compat-surface.sh
 
 fault "base images: a FROM loses its digest and falls back to a moving tag" \
-  Dockerfile 'golang@sha256:08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c' 'golang:1.27' \
+  Dockerfile 'golang@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4' 'golang:1.27' \
   fail ./scripts/base-images-pinned-by-digest.sh
 
 # And it must not fire on an unrelated Dockerfile edit that leaves both FROM
