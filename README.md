@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-796-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-863-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -126,6 +126,7 @@ switch, different axis, and the second is the one an incident needs.
 | `POST /v1/revoke` | By `jti` for one token, or by `subject` for every token naming that agent anywhere in its chain: at this door since 2026-09-17, and at the enforcement points from agent-stack-go#61 and tokenfuse#298 on. `actor` and `reason` are required. A `jti` revocation ends one token, not the ones already exchanged from it. With `"ban": true` (a `subject` only) it is also a ban: nothing names that party again until the ban is lifted. A scoped key (`key|rights|prefix` in `VOUCHRYX_REVOKE_KEYS`) does only the rights it names, for subjects under its prefix, never by `jti`; anything else is 403 (invariant 30). With `VOUCHRYX_AUDIT_PATH` set every request a valid key makes with a readable body is a line of the audit journal, applied or refused; a revocation the journal cannot take stays in force and answers `503` with `"revoked": true` beside the error (and `"banned": true` for a ban), and the same revocation repeated by the same actor for the same reason is held once, so a retry neither grows the list nor fills it. |
 | `POST /v1/revoke/lift` | Ends a ban. Same keys as `/v1/revoke`; `subject`, `actor` and `reason` required, and the subject must be banned. It never un-revokes: what the party held when it was banned stays revoked. With `VOUCHRYX_AUDIT_PATH` set it is a line of the audit journal before it is answered, and it is refused (`503`) while the journal takes no more lines; a lift whose own line was the first to fail is in force and says `"lifted": true` beside its `503`. |
 | `GET /v1/revocations` | What enforcement points poll, with no credential. Carries `as_of`, so an empty list and an unreachable service are not the same answer. Each entry carries only what a verifier needs to refuse a token: `jti`, `subject`, `issued_before`, `expires`. It does **not** carry the `actor` or the `reason` of the revocation: those stay in the operator's record (the audit journal, the event stream and the `VOUCHRYX_REVOCATIONS_PATH` store), so the public list does not say who revoked a token or why. |
+| `GET /v1/revocations.jws` | The same list, signed, for another site's vouchryx to read (CLAUDE.md invariant 37): a compact JWS, header `typ: vouchryx-revocations+jwt`, signed by this service's signing key, its body `iss`, `as_of` and the same four members per entry, with no credential. Never two different lists for one `as_of`. `503` while no key is certified. |
 | `GET /.well-known/jwks.json` | Public keys, so verification is offline. In file mode the file key first, then the keys `VOUCHRYX_SIGNING_KEYS_PUBLISHED` names, with `Cache-Control: public, max-age=60`. |
 | `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata: this service's own endpoints and grants. Names no trusted issuer and no configured client. |
 | `GET /healthz` | With no credential. `200` once the process is listening; in keyryx mode (`VOUCHRYX_SIGNER=keyryx`) `503` until a working key is certified, and while its statement does not verify against the pinned root (the reason is in the log), so it then reads as readiness (see Limits). While the audit journal takes no more lines it stays `200` and says `{"audit_journal":"not_durable"}`, because tokens are still issued. |
@@ -285,6 +286,17 @@ VOUCHRYX_WORKLOAD_ISSUERS `iss|aud|jwks-path` per cluster whose projected
                           another site's vouchryx (CLAUDE.md invariant 34): its
                           aud is VOUCHRYX_ISSUER exactly, its iss is not, and
                           it has one line
+VOUCHRYX_PEER_REVOCATIONS `iss|path` per `|peer` line: the file the carrier
+                          (`vouchryx peer-sync`) writes that peer's signed
+                          revocation list to, an absolute path; or `iss|unread`,
+                          the decision, said at every start, that a revocation
+                          at that site does not reach this one. Every peer has
+                          one line; a peer with none refuses the start
+                          (CLAUDE.md invariant 36)
+VOUCHRYX_PEER_REVOCATIONS_RELOAD_SECONDS
+                          how often every peer's list file is read again, and
+                          at once on SIGHUP: 1 to 30 (default 3). A list older
+                          than a minute refuses that peer's agents
 ```
 
 A missing or malformed value **aborts the process** and names the variable. A
@@ -629,7 +641,7 @@ How long each half takes, for an operator timing a quarantine:
 | tokens it already holds, at a door | that reread, plus the door's next poll of `/v1/revocations` (tokenfuse: `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 s) | 9.5 to 10.8 s from a revocation to the gateway's first refusal |
 | an agent removed while the service was down | at the start, from the enrolled record beside the store; then the door's next poll | |
 | a line whose credential, `unit` or `org` changed under the same agent id | never: that is the same agent, re-keyed or re-billed, not a removal; its tokens keep the old values for their life; revoke what it holds through `POST /v1/revoke` | |
-| this site's token, used as a peer assertion at another site | not here: that site takes it only once and only while it lives (five minutes), the peer token lives five minutes more, and a delegation that peer makes from it lives up to that peer's `VOUCHRYX_TTL_SECONDS`; ban the agent there too | |
+| this site's token, used as a peer assertion at another site | at that site, after its carrier's next fetch of this site's signed list and its next read (default 3 s each), when it reads this site's list; a site that marks this one `unread` takes it only once and only while it lives (five minutes); ban the agent there too | |
 
 To stop an agent at once, send the hang-up after the file lands, or revoke or
 ban it through `POST /v1/revoke`, which does not wait for a reread.
@@ -657,6 +669,40 @@ The cloud token says `auth_src: workload:$FORGE`, and its `delegation_issued`
 record names the forge token's `assertion_iss` and `assertion_jti`, so a trail
 joins the two issues. A ban here stops the agent by this site's id or by the
 forge's name for it.
+
+**A revocation at the forge reaches the cloud** (CLAUDE.md invariants 36 and
+37). The forge serves its list signed, a carrier beside the cloud's vouchryx
+writes it to a file, and the cloud verifies it with the forge's key set it
+already holds, so neither the carrier nor anything between the sites can forge
+or edit it. The cloud itself fetches nothing:
+
+```text
+# beside the cloud's vouchryx, the same image with other arguments
+vouchryx peer-sync --from $FORGE/v1/revocations.jws --to /var/lib/vouchryx/forge.jws
+# on the cloud
+VOUCHRYX_PEER_REVOCATIONS="$FORGE|/var/lib/vouchryx/forge.jws"
+```
+
+A forge token the forge revoked (by `jti`, or by its agent issued until then)
+is refused here (`peer_assertion_revoked`, in the log). While no list from the
+forge has verified, or the one held is older than a minute, every forge agent
+is refused here (`peer_revocations_never_read`, `peer_revocations_stale`), and
+this site's own agents are not affected; the token is not spent by such a
+refusal. A subject revocation at the forge is also put on this site's own list
+against the agent the forge's name is bound to here, dated when this site first
+read it, so what this site already issued that agent stops at every door that
+polls this site's list too (`revoked_by: peer:$FORGE` on the event). A site
+that decides not to read a peer's list says so: `VOUCHRYX_PEER_REVOCATIONS="$FORGE|unread"`.
+
+The carrier runs as its own process or container beside the cloud's vouchryx,
+the only one of the two with a route to the forge, and the two share the
+directory the file is in: the carrier writes it mode 0644 by rename, so
+vouchryx, running as another user, needs only to traverse the directory and
+read the file. One directory may hold several peers' files, one file per peer
+(two peers naming one file refuse the start); a carrier stopped mid-write leaves
+a `.<file>.peer-sync-*` temporary, which the next carrier for that file removes
+at its start. The peer's list is asked about the forge's own name for its
+agent, never this site's id for it.
 
 **Stopping an agent is one call**, and so is letting it back:
 
@@ -774,10 +820,12 @@ invariant 39), a file of this service's own, one line per action:
 {"schema":"vouchryx/audit/v1","ts":"2026-12-18T10:00:00.123456789Z","action":"ban","outcome":"applied","subject":"user://acme/bob","actor":"user://acme/alice","reason":"left the company","key":"key:3f9a0c11d2e4","issued_before":1797588000,"expires":1797591600,"durable":true}
 ```
 
-`action` is `revoke`, `ban`, `lift` or `agent_removed`; `outcome` is `applied`
-or `refused`, with `refusal` naming why. `key` is the revoke key's fingerprint,
-never the key, and is empty for a removal, whose `actor` names the
-configuration. A request that held no valid key is not recorded. The line is
+`action` is `revoke`, `ban`, `lift`, `agent_removed` or `peer_revoked` (a peer
+site's revocation mirrored onto the agent bound to it here, CLAUDE.md invariant
+37); `outcome` is `applied` or `refused`, with `refusal` naming why. `key` is
+the revoke key's fingerprint, never the key, and is empty for a removal, whose
+`actor` names the configuration, and for a mirror, whose `actor` names the
+peer (`vouchryx:peer:<iss>`). A request that held no valid key is not recorded. The line is
 written in the same step as the change to the list and the store, after both,
 and synced before the answer. A revocation the journal cannot take stays in
 force and answers 503 (`audit_not_durable` in the log) saying it is in force; a
@@ -788,10 +836,10 @@ next action, as a failed write does.
 
 ## Testing
 
-571 tests. Tier T3: these are authorization decisions where a wrong answer is
+629 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 796 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 863 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -814,6 +862,39 @@ spent jti on a token for another agent of the same peer), and both
 `ForWorkload` faults, which `TestAPeerTokenNamesOnlyAnAgentBoundToThatPeer`
 missed once the jti rule refused its cases first; its cases now carry a usable
 jti.
+
+**Peer revocations (invariants 36 and 37) are held by 65 named mutants, each
+killed by the test named beside it in `scripts/peer-revocation-mutants.sh`**,
+which CI runs on every pull request the same way: the door never asking the
+peer's list, asking it after the jti is spent or about this site's id alone, a
+peer with no list, a never-read list or a stale miss let in, `unread` ignored;
+the held list aged from its delivery, emptied by a bad file, a failure said on
+every read or a recovery never said, a subject handed on at every read, a token
+entry handed on, a hit on the second name missed, a FIFO opened, an oversized
+file read; the mirror dated at the peer's moment, naming the peer's id, retried
+as of the retry, dropped when refused, kept from the store or recorded as the
+agents file's; two lists signed for one second, the first dated in the start's
+second, an unreadable entry signed, an oversized list served, a trailing
+newline; the configuration accepting a peer with no line, a line for no peer,
+a relative path, an interval of zero or past thirty; the carrier following a
+redirect, writing an error page or a body past the cap, fetching faster than a
+second or saying a failure on every fetch; a hang-up not reading the lists,
+and `main` wiring none (caught by the two-binary test,
+`TestTwoRealSitesShareOneRevocation`, which runs the forge, the carrier and the
+cloud as three processes); and a peer filling this site's list: a mirror
+added beside the last instead of in its place, a raise replacing an earlier
+moment or another actor's revocation, what is remembered of a peer growing with
+every list, a subject named at many moments handed on at the last one listed;
+and the review's second pass: a mirror dated before the list was installed or
+written outside the store's lock, a pending mirror not asked at the doors or
+asked about later tokens, the peer's list asked about this site's id, the file
+opened blocking, a token's entry or an expired one mirrored, a pending mirror
+never given up, the actor, reason or keys of a mirror wrong, two peers on one
+file or the interval with every peer unread accepted, the carrier sweeping
+nothing or every carrier's temporaries, a list too large signed again on every
+request, and a mirror missing from the audit journal, recorded as an operator's
+revocation, or its refused line not reported. The library-side checks of a signed list (its `typ`, its `iss`,
+the key it names) are agent-stack-go's and are mutated there, not here.
 
 **The jti replay cache's per-issuer bound (invariants 34 and 18) is held by 22
 named mutants, each killed by the test named beside it in
@@ -1031,10 +1112,53 @@ How this version works, and where each claim was run.
   26). And a captured actor token with no key, though it issues nothing, still
   lets its presenter file `delegation_denied` events under that agent.
 
-- **A peer site's revocations are not read here.** A token the peer revoked can
-  still be exchanged here until its own expiry, at most five minutes, and the
-  token this site issues lives its own five minutes after that. Revoke at both
-  sites, or ban here, which stops the exchange at once (CLAUDE.md invariant 34).
+- **A peer's revocation arrives with a delay, and a peer marked `unread`
+  sends none.** A revocation at the peer is in the next second's signed list,
+  then waits for the carrier's next fetch (`--every`, default 3 s) and this
+  site's next read (`VOUCHRYX_PEER_REVOCATIONS_RELOAD_SECONDS`, default 3 s);
+  until then a token the peer revoked is still exchanged here. A ban here stops
+  the exchange at once. For a peer marked `unread` the revocation never arrives:
+  revoke at both sites, or ban here (CLAUDE.md invariant 36).
+- **A carrier that stops stops the peer's agents here within a minute.** The
+  list held ages from the moment the peer signed it, and at a minute old every
+  agent of that peer is refused until a fresh list arrives (fail closed). A
+  peer that is down, or serving `503` while no key is certified, has the same
+  effect. This site's own agents are not affected.
+- **A peer's subject revocation is mirrored here once per process.** Which
+  peer revocations were already mirrored is held in memory, so after a restart
+  the next list read mirrors each one again, dated at the restart: what this
+  site issued the agent before the restart is revoked a second time and what it
+  issues afterwards is not. A peer revocation by `jti` is not mirrored: nothing
+  here records which of this site's tokens was issued from which peer token.
+  However often a peer revokes the same agent again, this site's list holds
+  one mirror of it, the latest, so a peer cannot fill the list this site's
+  operators revoke on. While this site's list is full a mirror waits, and the
+  agent's tokens held at that moment are refused at the exchange door and at
+  Cross App Access (`mirror_pending`) until the list takes it.
+- **The two sites' clocks must agree within about half a minute.** A list
+  whose `as_of` is more than 30 seconds ahead of this site's clock is refused,
+  and one more than a minute behind is stale, so a peer whose clock runs 30
+  seconds ahead or about 50 seconds behind this one (a minute less the seconds
+  the carrier and the reread take) has every agent refused here, with
+  `peer_revocations_stale` or "too far ahead" in the log. A peer up to 30
+  seconds ahead also makes its held list count as fresh for up to 90 seconds of
+  this site's time, so a carrier that withholds the list delays a revocation by
+  up to 90 seconds, not 60.
+- **After a restart this site takes an older list within the minute.** The
+  moment of the list held is in memory, so right after a restart a carrier
+  that hands over an older signed list (still under a minute old) has it
+  installed, and a token only the newer list names is exchanged until the newer
+  one arrives: the same bound as a carrier withholding the list.
+- **Two starts inside one second can sign two lists for one moment.** Each
+  process dates its first list the second after it started, and the last moment
+  signed is not kept beside the store, so a crash loop that starts twice in one
+  second, or a clock stepped back across a restart, can sign a moment the earlier
+  process already signed with other content; a peer then holds whichever list
+  its carrier handed it last for that second.
+- **This upgrade needs one line per peer.** A `|peer` line of
+  `VOUCHRYX_WORKLOAD_ISSUERS` with no `VOUCHRYX_PEER_REVOCATIONS` line refuses
+  the start, naming both variables. `iss|unread` keeps the earlier behaviour
+  and says so at every start.
 - **The peer jti cache is in memory**, like the Cross App Access one: a restart
   forgets it, so a peer token presented before a restart can be presented once
   more after it, inside its five minutes, and only by the holder of the key it
@@ -1277,7 +1401,9 @@ How this version works, and where each claim was run.
 - **A clock stepped backwards can leave a token outside a revocation.** Every
   revocation covers tokens issued at or before its second; a host clock that
   steps back between an issue and a removal (or a `POST /v1/revoke`) dates the
-  entry before the token. Keep the clock disciplined (NTP slews rather than
+  entry before the token. Stepped back across a restart, it also makes the new
+  process sign revocation lists dated at moments the old one already signed,
+  which a peer refuses as older than the one it holds until the clock catches up. Keep the clock disciplined (NTP slews rather than
   steps).
 - **A token from another issuer is judged as if minted up to 60 seconds before
   its `iat`.** An identity provider's clock may run up to 60 seconds ahead of
@@ -1303,13 +1429,14 @@ How this version works, and where each claim was run.
   removed from `VOUCHRYX_CLIENTS`, or a trusted or workload issuer removed from
   its variable, keeps what it was already issued until that expires (five
   minutes, or `VOUCHRYX_TTL_SECONDS`); revoke its agent or ban it to stop it.
-- **A removal here does not reach a peer site.** A token this site issued to the
-  removed agent, presented at another site as a peer assertion (invariant 34),
-  is judged there: that site spends it once and only within its five-minute life,
-  and does not read this site's revocations. The cloud token it was exchanged
-  for lives its own five minutes, and a delegation that site's exchange makes
-  from it lives up to that site's `VOUCHRYX_TTL_SECONDS` (at most an hour). Ban
-  the agent at both sites to stop it at once.
+- **A removal here reaches a peer site only through its signed list.** The
+  removal is a subject revocation on this site's list, so a site that reads
+  this site's signed list (invariant 36) refuses the removed agent's token
+  there after the carrier's next fetch and its next read, and revokes what it
+  issued the agent from it. A site that marks this one `unread` keeps taking
+  the token within its five-minute life, and a delegation its exchange makes
+  from it lives up to that site's `VOUCHRYX_TTL_SECONDS` (at most an hour); ban
+  the agent there too.
 - **A writer that truncates the agents file in place can be read mid-write.**
   An empty or shorter list read that way is taken, so for one reread the agents
   it misses are refused and their tokens revoked; that fails closed, and the next
@@ -1337,6 +1464,8 @@ How this version works, and where each claim was run.
 - [x] One-call stop: a ban that holds until lifted and survives a restart
 - [x] Agents of another site: a peer vouchryx's bound, one-time agent token in,
       this site's own token out, only for agents bound to that peer
+- [x] A peer's revocations read here from its signed list, carried by
+      `vouchryx peer-sync`, and mirrored onto the agent bound to it
 - [x] Run against a real OpenID provider, Keycloak 26.8.1: `labs/oidc-keycloak`, `docs/live-oidc-run.md`
 - [ ] An upper IdP in the sandbox; the profile mints a demo issuer instead
 - [x] Rooms in the other repos' shared stack diagram, which now includes Vouchryx

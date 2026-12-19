@@ -18,6 +18,7 @@ import (
 	"github.com/TAIPANBOX/agent-stack-go/v2/event"
 	"github.com/TAIPANBOX/vouchryx/internal/agents"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
+	"github.com/TAIPANBOX/vouchryx/internal/peerlist"
 	"github.com/TAIPANBOX/vouchryx/internal/xaa"
 )
 
@@ -41,6 +42,8 @@ type peerStand struct {
 	forge  *ecdsa.PrivateKey
 	events string
 	logs   *strings.Builder
+	// listPath is the file the forge's signed revocation list is written to.
+	listPath string
 }
 
 func newPeerStand(t *testing.T, wall bool) *peerStand {
@@ -74,7 +77,13 @@ func newPeerStand(t *testing.T, wall bool) *peerStand {
 	}
 	t.Cleanup(func() { _ = ew.Close() })
 	a.srv.Events = ew
-	return &peerStand{agentStand: a, forge: forge, events: events, logs: captureLog(t)}
+	p := &peerStand{agentStand: a, forge: forge, events: events, logs: captureLog(t)}
+	// Every peer is asked its signed revocation list (invariant 36): the stand
+	// holds a fresh, empty one, signed by the forge as of the stand's moment.
+	p.listPath = filepath.Join(t.TempDir(), "forge.revocations.jws")
+	a.srv.PeerLists = map[string]*peerlist.List{forgeIss: peerlist.New(forgeIss, p.listPath)}
+	p.publish(t, p.now.Unix())
+	return p
 }
 
 // peerToken is what the forge vouchryx issued its agent: invariant 24's shape,

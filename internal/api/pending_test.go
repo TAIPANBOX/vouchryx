@@ -191,3 +191,42 @@ func TestTheStartSweepsTemporariesACrashLeft(t *testing.T) {
 		t.Fatalf("the start left a crashed write's temporary behind: %v", err)
 	}
 }
+
+// A peer's mirror the full list refused is pending as of its first sight, and
+// until the list takes it the exchange door refuses a token the agent held at
+// that moment: the list does not refuse it yet, and a delegation minted from it
+// now would be dated after the mirror's moment, which the retry never covers
+// (invariant 37, the rule invariant 35 gives a removal).
+func TestADelegationIsNotMadeFromATokenAPendingMirrorCovers(t *testing.T) {
+	s := wallClockStand(t)
+	held := s.actor(t, "agent://acme/triage", nil) // issued in the second of the mirror
+	s.srv.mirrors.pending = map[string]pendingMirror{"agent://acme/triage": {iss: "https://forge.example", at: s.now}}
+	buf := captureLog(t)
+	w, _ := s.exchange(t, s.input(t, "user://acme/alice", nil), held, s.proof(t, "hop-mirror-pending"))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_grant") {
+		t.Fatalf("a delegation was made from a token a pending mirror covers: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(buf.String(), "mirror_pending") {
+		t.Fatalf("the refusal does not say a mirror is pending:\n%s", buf)
+	}
+	// What the agent is given after the mirror's moment is not covered by it
+	// (invariant 7); another issuer's token only past the skew (invariant 14).
+	s.now = s.now.Add(61 * time.Second)
+	later := s.now
+	s.srv.Now = func() time.Time { return later }
+	w, _ = s.exchange(t, s.input(t, "user://acme/alice", nil), s.actor(t, "agent://acme/triage", nil), s.proof(t, "hop-mirror-after"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("a token given after the pending mirror's moment was refused: %d %s", w.Code, w.Body)
+	}
+}
+
+// The same at Cross App Access, for the client's own agent.
+func TestAnIdJagForAnAgentWithAPendingMirrorIsRefused(t *testing.T) {
+	s := newXAAStand(t)
+	s.realClock()
+	s.srv.mirrors.pending = map[string]pendingMirror{"agent://acme/console": {iss: "https://forge.example", at: s.srv.now().Add(time.Minute)}}
+	w, body := s.redeemXAA(t, xaaClientID, xaaClientSecret, s.mintIDJAG(t, map[string]any{"jti": "mirror-pending"}), nil)
+	if w.Code != http.StatusBadRequest || body["access_token"] != nil {
+		t.Fatalf("an agent with a pending mirror redeemed an ID-JAG: %d %v", w.Code, body)
+	}
+}

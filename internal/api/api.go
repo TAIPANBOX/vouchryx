@@ -1,10 +1,11 @@
-// Package api is this service's whole HTTP surface: four routes, and no more.
+// Package api is this service's whole HTTP surface: the routes Routes lists, and no more.
 //
 // # Deliberately thin
 //
 // `POST /v1/token` exchanges, `POST /v1/revoke` revokes, `GET /v1/revocations`
-// is what enforcement points poll, and `GET /.well-known/jwks.json` is how they
-// verify offline. There is no endpoint that introspects a token, and that is a
+// is what enforcement points poll (and `GET /v1/revocations.jws` the same list
+// signed, for a peer site), and `GET /.well-known/jwks.json` is how they verify
+// offline. There is no endpoint that introspects a token, and that is a
 // decision rather than an omission: introspection puts this service on the
 // request path of every enforcement point at once, and the plan's whole reason
 // for a library-side verifier is that wardryx runs at a 3.2 ms p50 and must not
@@ -47,6 +48,7 @@ import (
 	"github.com/TAIPANBOX/vouchryx/internal/audit"
 	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/numericdate"
+	"github.com/TAIPANBOX/vouchryx/internal/peerlist"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 	"github.com/TAIPANBOX/vouchryx/internal/signer"
 	"github.com/TAIPANBOX/vouchryx/internal/xaa"
@@ -110,6 +112,19 @@ type Server struct {
 	EnrolledPath string
 	// removals holds the removals the list has not taken yet (invariant 35).
 	removals removals
+	// PeerLists holds, by issuer, each peer site's signed revocation list
+	// (invariant 36). A peer with none here is refused unless the operator
+	// marked it `unread`.
+	PeerLists map[string]*peerlist.List
+	// Started is when this process started: the first signed list is dated
+	// after its second, so a restart cannot sign a second list for a moment
+	// the previous process already signed (invariant 36). Zero in a test that
+	// does not care.
+	Started time.Time
+	// signedList is the one signed revocation list per second.
+	signedList signedListCache
+	// mirrors holds the peer mirrors the list has not taken yet (invariant 37).
+	mirrors peerMirrors
 	// Now is injected so every time-dependent behaviour is testable without
 	// sleeping. A test that has to sleep to prove an expiry is a test nobody
 	// runs.
@@ -123,6 +138,7 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("POST /v1/revoke", s.revokeHandler)
 	mux.HandleFunc("POST /v1/revoke/lift", s.liftHandler)
 	mux.HandleFunc("GET /v1/revocations", s.revocations)
+	mux.HandleFunc("GET /v1/revocations.jws", s.revocationsSigned)
 	mux.HandleFunc("GET /.well-known/jwks.json", s.jwks)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.authServerMetadata)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -411,12 +427,12 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request) {
 	// the list does not refuse it, and the retry is dated at the removal, so a
 	// delegation minted now would outlive the removal. Each token is asked
 	// with its own iat, as the list asks it.
-	if id, ok := s.removalPending(append([]string{sub}, prior...), subIAT); ok {
-		deny(holder, "removal_pending", map[string]any{"subject": id})
+	if id, reason, ok := s.removalPending(append([]string{sub}, prior...), subIAT); ok {
+		deny(holder, reason, map[string]any{"subject": id})
 		return
 	}
-	if id, ok := s.removalPending([]string{actorSub}, actorIAT); ok {
-		deny(actorSub, "removal_pending", map[string]any{"subject": id})
+	if id, reason, ok := s.removalPending([]string{actorSub}, actorIAT); ok {
+		deny(actorSub, reason, map[string]any{"subject": id})
 		return
 	}
 

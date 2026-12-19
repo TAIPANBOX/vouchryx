@@ -312,3 +312,43 @@ func TestAFullListStillTakesARepeatOfWhatItHolds(t *testing.T) {
 		t.Fatalf("the repeat changed the count to %d", len(got))
 	}
 }
+
+// A writer that revokes the same party again and again on another's behalf (a
+// peer site's mirror, invariant 37) holds one entry, the latest; a revocation
+// of the same party by another actor, even for the same reason, and one at a
+// later moment that a repeat at an earlier moment does not cover, are kept.
+func TestARepeatedMirrorIsHeldOnceAndReplacesNothingElse(t *testing.T) {
+	const sub, actor, reason = "agent://acme.example/agents/edge", "vouchryx:peer:https://forge.example", "revoked at the peer site"
+	now := time.Unix(10_000, 0)
+	l := NewWithClock(func() time.Time { return now })
+	op := Entry{Subject: sub, IssuedBefore: 9_000, Expires: 12_000, Actor: "user://acme/op", Reason: reason} // a mirror covers it whole
+	if err := l.Add(op); err != nil {
+		t.Fatal(err)
+	}
+	for i := int64(0); i < 50; i++ {
+		if err := l.Add(Entry{Subject: sub, IssuedBefore: 10_000 + i, Expires: 13_600 + i, Actor: actor, Reason: reason}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := l.Active(now)
+	if len(got) != 2 {
+		t.Fatalf("fifty mirrors and an operator's revocation are held as %d entries, want 2: %+v", len(got), got)
+	}
+	var mirror Entry
+	for _, e := range got {
+		if e.Actor == actor {
+			mirror = e
+		}
+	}
+	if mirror.IssuedBefore != 10_049 || mirror.Expires != 13_649 {
+		t.Fatalf("the mirror kept is %+v, want the latest", mirror)
+	}
+	// A repeat at an earlier moment that lives longer covers less of the
+	// past and is another entry; it never replaces the later one.
+	if err := l.Add(Entry{Subject: sub, IssuedBefore: 9_500, Expires: 19_000, Actor: actor, Reason: reason}); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := l.RevokedAny("", []string{sub}, 10_049, now); !ok || e.IssuedBefore < 10_049 {
+		t.Fatalf("a repeat at an earlier moment replaced the later mirror: %+v %v", e, ok)
+	}
+}

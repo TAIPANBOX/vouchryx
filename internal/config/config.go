@@ -145,6 +145,13 @@ type Config struct {
 	// this service, never a subject or an actor to exchange, and an issuer in
 	// one table gains nothing in the other.
 	Workloads []Issuer
+	// PeerRevocations is VOUCHRYX_PEER_REVOCATIONS: for each peer site among
+	// Workloads, the file its signed revocation list is read from, or its
+	// `unread` marker (invariant 36). Every peer has exactly one line.
+	PeerRevocations []PeerRevocation
+	// PeerListReload is how often each peer's file is read again,
+	// VOUCHRYX_PEER_REVOCATIONS_RELOAD_SECONDS.
+	PeerListReload time.Duration
 	// published is VOUCHRYX_SIGNING_KEYS_PUBLISHED: the public keys served beside
 	// the file key and never used to sign (invariant 32). Read through
 	// PublishedKeys, which returns the set the file held at its last good read.
@@ -322,6 +329,23 @@ func FromEnv() (Config, error) {
 		return c, err
 	}
 	c.Workloads = workloads
+	if c.PeerRevocations, err = parsePeerRevocations(os.Getenv(PeerRevocationsVar), workloads); err != nil {
+		return c, err
+	}
+	rawReload, setReload := os.LookupEnv(PeerRevocationsReloadVar)
+	read := 0
+	for _, p := range c.PeerRevocations {
+		if !p.Unread {
+			read++
+		}
+	}
+	if setReload && read == 0 {
+		return c, fmt.Errorf("%s is set and no peer site's list is read here; a setting nothing reads is refused "+
+			"rather than ignored", PeerRevocationsReloadVar)
+	}
+	if c.PeerListReload, err = peerListReloadFromEnv(rawReload, setReload); err != nil {
+		return c, err
+	}
 	spec, file := os.Getenv("VOUCHRYX_AGENTS"), os.Getenv(AgentsFileVar)
 	switch {
 	case spec != "" && file != "":

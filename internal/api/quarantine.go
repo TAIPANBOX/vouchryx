@@ -228,19 +228,27 @@ func (s *Server) dropPending(id string) {
 // it (invariant 35). The agent grant needs no such check: an agent that is not
 // enrolled does not authenticate there, and one enrolled again is issued a
 // token dated after its removal.
-func (s *Server) removalPending(parties []string, iat int64) (string, bool) {
+//
+// A peer's mirror the list has not taken yet (invariant 37) is the same shape
+// and is asked here too, with its own reason: the agent stays enrolled, so
+// only a token issued at or before the mirror's moment is refused.
+func (s *Server) removalPending(parties []string, iat int64) (string, string, bool) {
 	s.removals.mu.Lock()
-	defer s.removals.mu.Unlock()
 	for _, id := range parties {
 		at, pending := s.removals.pending[id]
 		if !pending {
 			continue
 		}
 		if !s.Cfg.Agents.Enrolled(id) || iat <= at.Unix() {
-			return id, true
+			s.removals.mu.Unlock()
+			return id, "removal_pending", true
 		}
 	}
-	return "", false
+	s.removals.mu.Unlock()
+	if id, ok := s.mirrorPending(parties, iat); ok {
+		return id, "mirror_pending", true
+	}
+	return "", "", false
 }
 
 func (s *Server) recordStale() bool {

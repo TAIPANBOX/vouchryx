@@ -34,6 +34,9 @@ const (
 	ActionBan          = "ban"
 	ActionLift         = "lift"
 	ActionAgentRemoved = "agent_removed"
+	// ActionPeerRevoked is a peer site's subject revocation mirrored onto the
+	// agent bound to it here (invariant 37); its Actor names the peer.
+	ActionPeerRevoked = "peer_revoked"
 )
 
 // The outcomes a line records. Applied changed what the list or the ban set

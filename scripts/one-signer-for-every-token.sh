@@ -21,6 +21,17 @@
 # delegation.SignES256, to signAccessToken or to ecdsa.Sign anywhere else is a
 # finding. Finding no signing call through internal/api at all is "measured
 # nothing", never OK.
+#
+# AND THE SIGNED REVOCATION LIST IS NOT A TOKEN (invariant 37)
+#
+# The signed list (GET /v1/revocations.jws) is signed through internal/signer
+# too, by the same key, so a list and a token must never be one shape. Inside
+# internal/api, signer.JWS is called only by signOrRefuse (every token) and by
+# signList (the list), signList passes delegation.RevocationListTyp, a header
+# no verifier of a token accepts, and nothing but the route's own handler
+# (revocationsSigned) calls signList: a grant that signed its token through
+# signList would mint something a token verifier refuses and a list verifier
+# accepts. With signList gone this rule says it measured nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -49,11 +60,43 @@ for p in files:
         if p.parent.as_posix() == "internal/api" and SIGNER_CALL.search(code):
             calls += 1
 
+JWS_ALLOWED = {"signOrRefuse", "signList"}
+jws_calls, list_typ, list_callers = 0, None, []
+for p in sorted(pathlib.Path("internal/api").glob("*.go")):
+    if p.name.endswith("_test.go"):
+        continue
+    current = None
+    for i, line in enumerate(p.read_text().split("\n"), 1):
+        m = re.match(r"^func (?:\([^)]*\) )?([A-Za-z_][A-Za-z0-9_]*)", line)
+        if m:
+            current = m.group(1)
+            continue
+        code = line.split("//", 1)[0]
+        if "signer.JWS(" in code:
+            jws_calls += 1
+            if current not in JWS_ALLOWED:
+                bad.append(f"{p}:{i}: {current} calls signer.JWS; only signOrRefuse and signList may")
+            if current == "signList":
+                list_typ = "delegation.RevocationListTyp" in code
+        if ".signList(" in code:
+            list_callers.append((p, i, current))
+if list_typ is None:
+    print("no signList calls signer.JWS under internal/api, so the signed-list rule measured nothing.")
+    sys.exit(1)
+if not list_typ:
+    bad.append("internal/api: signList signs without delegation.RevocationListTyp, so a list could be read as a token")
+if not list_callers:
+    print("nothing under internal/api calls signList, so the signed-list rule measured nothing.")
+    sys.exit(1)
+for p, i, fn in list_callers:
+    if fn != "revocationsSigned":
+        bad.append(f"{p}:{i}: {fn} signs through signList; only the signed list's route may")
+
 if bad:
     print("\n".join(bad))
     sys.exit(1)
 if calls == 0:
     print("no signing call goes through internal/api's signer, so this gate measured nothing.")
     sys.exit(1)
-print(f"one signer: {calls} signing call(s) through internal/signer, none outside it")
+print(f"one signer: {calls} signing call(s) through internal/signer, none outside it; the signed list signed apart, as a list")
 PY
