@@ -163,6 +163,18 @@ const MaxEntries = 10_000
 // handed silent growth.
 var ErrListFull = errors.New("revocation list is at its ceiling")
 
+// MaxEntriesPerScope and ReservedForUnscoped: scaffold, rules to follow.
+const (
+	MaxEntriesPerScope  = 1_000
+	ReservedForUnscoped = 1_000
+)
+
+// ErrScopeFull: scaffold.
+var ErrScopeFull = errors.New("the revoke key's scope holds as many live entries as it may")
+
+// AddScoped: scaffold, no quota yet.
+func (l *List) AddScoped(e Entry, prefix string) error { return l.Add(e) }
+
 // Add records a revocation, pruning expired entries first so pressure that has
 // already lapsed cannot itself keep a fresh revocation out.
 //

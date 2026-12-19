@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/TAIPANBOX/vouchryx/internal/config"
+	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 )
 
 // Invariant 30: a scoped revoke key does only the rights it names, for the
@@ -129,5 +131,23 @@ func TestAScopedKeyDoesOnlyTheRightsItNames(t *testing.T) {
 	}
 	if w := a.revoke(t, banJSON(person), banOnlyKey); w.Code != http.StatusOK {
 		t.Errorf("the ban-only key's ban: %d", w.Code)
+	}
+}
+
+// A scoped key that has filled its share of the list is refused with 503, and
+// the operator's own key still revokes (the list's quota, revoke.MaxEntriesPerScope).
+func TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys(t *testing.T) {
+	a := scopedStand(t)
+	for i := 0; i < revoke.MaxEntriesPerScope; i++ {
+		if w := a.revoke(t, revokeJSON(fmt.Sprintf("user://acme.example/p%d", i)), bridgeKey); w.Code != http.StatusOK {
+			t.Fatalf("revocation %d inside the share: %d %s", i, w.Code, w.Body)
+		}
+	}
+	w := a.revoke(t, revokeJSON("user://acme.example/one-more"), bridgeKey)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("past the share: %d, want 503: %s", w.Code, w.Body)
+	}
+	if w := a.ban(t, triage); w.Code != http.StatusOK {
+		t.Fatalf("the operator's key after the feed filled its share: %d %s", w.Code, w.Body)
 	}
 }
