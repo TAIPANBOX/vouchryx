@@ -19,9 +19,11 @@ import (
 // the DPoP proof, if the request carries one (checked with the same
 // verifier and htu rule the token-exchange grant uses); the assertion's
 // presence; ID-JAG verification (internal/xaa.VerifyIDJAG, itself in a fixed
-// order: issuer and signature, typ, aud, client_id, exp/iat/jti freshness,
-// replay); resource selection; the mapped subject's and the client's own
-// revocation; scope narrowing; then issuance. Every non-success response
+// order: issuer and signature, typ, aud, client_id, exp/iat/jti freshness;
+// it spends nothing); resource selection; the mapped subject's and the
+// client's own revocation and ban; scope narrowing; signing; and last the
+// jti spent (ReplayCache.Spend), so a refusal anywhere before it leaves the
+// client its assertion; then the answer. Every non-success response
 // goes through refuse (invariant 11); a refusal after client authentication
 // also files a delegation_denied event under the client's agent, and before
 // it, the log only, because there is no established identity yet to file

@@ -531,7 +531,9 @@ not a convenience.
     leaves the client its assertion to present again once the cause is fixed,
     and only an authenticated client presenting an assertion naming it can
     spend one. `@claude 2026-12-19`: moved from before the resource check,
-    where every refused redemption burned the assertion. Every non-success
+    where every refused redemption burned the assertion. The cost, accepted:
+    an authenticated client may present one live ID-JAG again after a
+    refusal, up to its hour, which concerns only itself. Every non-success
     answer is `invalid_client` (with a `WWW-Authenticate: Basic` header),
     `invalid_grant`, `invalid_target`, `unauthorized_client` or
     `invalid_request`, never which check failed; the detail goes to the log
@@ -571,9 +573,11 @@ not a convenience.
     2,000-draw seeded sweep asserting no two distinct inputs share an
     output),
     `TestARefusedResourceDoesNotSpendTheIdJag`,
-    `TestARefusalForABannedPartyDoesNotSpendTheIdJag` (`internal/api`) and
+    `TestARefusalForABannedPartyDoesNotSpendTheIdJag`,
+    `TestASigningThatFailedDoesNotSpendTheIdJag`,
+    `TestManyPresentationsOfOneIdJagAtOnceIssueOneToken` (`internal/api`) and
     `TestVerifyingAnIdJagDoesNotSpendIt` (`internal/xaa`), the first two red
-    first; the spend's own mutants are X1 to X3 of
+    first; the spend's own mutants are X1 to X4 of
     `scripts/scope-quota-mutants.sh`, run by CI on every pull request; mutants: `typ` unchecked, `aud` compared by prefix rather than
     exactly, `aud` array accepted when it merely CONTAINS the issuer rather
     than naming only it, `client_id` unchecked, `sub` unchecked, the replay
@@ -1048,23 +1052,38 @@ not a convenience.
     every removal from revoking for up to an hour. Now a scoped key's
     revocation goes through `revoke.List.AddScoped` with the key's prefix:
     the live entries whose subject begins with that prefix are at most
-    `revoke.MaxEntriesPerScope` (1,000), the standing bans under it the same,
-    and no scoped revocation is taken once the list holds `MaxEntries -
-    revoke.ReservedForUnscoped` (9,000) entries or bans. Past its share the
-    answer is 503 `temporarily_unavailable`, `revocation_scope_full` in the
-    log through `refuse`; past the reserve it is `revocation_list_full` as
-    before. A repeat of a revocation the list holds (invariant 39) is taken
-    whatever the share, because it adds nothing. The quota is counted from the
-    list by prefix, so it needs no state of its own and holds across a
-    restart; keys with one prefix share one quota. A bare key, an agent's
-    removal (invariant 35) and a peer's mirror (invariant 37) are held to
-    `MaxEntries` alone.
+    `revoke.MaxEntriesPerScope` (1,000), and no scoped revocation or ban is
+    taken once the list holds `MaxEntries - revoke.ReservedForUnscoped`
+    (9,000) entries, or the standing bans that many. Standing bans are NOT in
+    the share: a ban never lapses, so a share of them would be a lifetime
+    ceiling on a feed that bans leavers (found in review: after its
+    thousandth ban such a feed would be refused for good, and the leaver's
+    tokens left unrevoked); a ban's revocation half is a live entry and
+    counts like any other. Past its share the answer is 503
+    `temporarily_unavailable`, `revocation_scope_full` in the log through
+    `refuse`; past the reserve it is `revocation_list_full`, whose log detail
+    names the key and whether it is scoped. Neither 503 says `"revoked":
+    true`: nothing is in force. A repeat of a revocation the list holds
+    (invariant 39) is taken whatever the share, because it adds nothing.
+
+    **The share is the prefix's, not the key's.** It is counted from the list
+    by prefix, so it needs no state of its own and holds across a restart, and
+    every live entry under the prefix counts, whoever wrote it: two keys with
+    one prefix share one share, a narrower scoped key whose prefix lies under
+    a broader one fills the broader one's share too, and a bare key's
+    revocations, agent removals and peer mirrors under the prefix count
+    against it (none of them is held to it). A scoped key with an empty
+    prefix is refused at the start and, if it ever reached the list, by
+    `ErrNoScope`. A bare key, an agent's removal (invariant 35) and a peer's
+    mirror (invariant 37) are held to `MaxEntries` alone.
     *(tests: `TestAScopedKeyHoldsAtMostItsShareOfTheList`,
     `TestARepeatedScopedRevocationAtTheShareIsNotRefused`,
     `TestScopedKeysTogetherLeaveRoomForTheUnscoped`,
-    `TestAScopedBanCountsAgainstItsShare`, `TestAScopedAddWithNoPrefixIsRefused`
-    (`internal/revoke`), `TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys`
-    (`internal/api`), all red first over a scaffold; mutants Q1 to Q11 of
+    `TestAScopedKeysStandingBansAreNotCappedByItsShare`,
+    `TestScopedBansTogetherLeaveRoomForTheUnscoped`,
+    `TestAScopedAddWithNoPrefixIsRefused` (`internal/revoke`),
+    `TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys`
+    (`internal/api`), all red first; mutants Q1 to Q12 of
     `scripts/scope-quota-mutants.sh`, run by CI on every pull request, with
     three teeth cases. Scenarios: `features/agent-credentials.feature`)*
     *(gate: `scripts/every-revoke-asks-its-scope.sh`, which discovers every
@@ -1272,10 +1291,15 @@ not a convenience.
     1 to 256 printable ASCII bytes. The grant then requires the DPoP proof's
     key to be that `cnf.jkt` (`peer_assertion_key_mismatch`) and spends the
     `jti`, once per peer issuer, in `Server.PeerReplay`
-    (`peer_assertion_replayed`), last before signing: a presenter without the
-    key can neither use a lifted token nor burn it for its holder, and a
-    refusal after the key matched (a ban, an audience off the list) leaves the
-    agent its token. One request reads the clock once, so a token is judged
+    (`peer_assertion_replayed`), last, once the token is signed and before it
+    is answered (`@claude 2026-12-19`: moved after the signing, as invariant
+    18's spend, because a signing that failed, the publish-ahead after a
+    keyryx-mode restart, burned the holder's five-minute token): a presenter
+    without the key can neither use a lifted token nor burn it for its holder,
+    and a refusal after the key matched (a ban, an audience off the list, a
+    signing that failed) leaves the agent its token. Two presentations racing
+    past the checks still issue once (`TestASigningThatFailedDoesNotSpendThePeerToken`;
+    mutant X5 of `scripts/scope-quota-mutants.sh`). One request reads the clock once, so a token is judged
     unexpired and remembered at the same instant. Both refusals are filed under the agent the token names,
     whose history it is. A missing cache refuses every peer assertion
     (`no_peer_replay_cache`); main wires it. An ordinary workload line asks

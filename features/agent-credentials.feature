@@ -224,6 +224,18 @@ Feature: An agent's own credential, and stopping an agent with one action
     When it revokes one more, and then the operator's own key bans an agent
     Then the scoped key is refused while the list has room, and the operator's ban goes through
 
+  # @test:TestAScopedKeysStandingBansAreNotCappedByItsShare
+  Scenario: A feed that bans leavers is not refused for good once it has banned a thousand
+    Given a revoke key scoped to people that bans as many people within an hour as its share allows
+    When the hour passes and it bans the next thousand, three times over
+    Then each round is taken, one more within the same hour is refused, and every earlier ban still stands
+
+  # @test:TestARepeatedScopedRevocationAtTheShareIsNotRefused
+  Scenario: A scoped key at its share may repeat a revocation it already made
+    Given a revoke key scoped to people at its share
+    When it repeats one of its revocations, by the same actor for the same reason
+    Then the repeat is taken and the list does not grow
+
   # @test:TestScopedKeysTogetherLeaveRoomForTheUnscoped
   Scenario: Many scoped keys together still leave room for the keys that can revoke anybody
     Given scoped keys that together hold the list up to its last reserved thousand

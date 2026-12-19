@@ -66,6 +66,14 @@ func NewReplayCacheBounded(perIssuer, total int) *ReplayCache {
 	return &ReplayCache{seen: make(map[string]int64), held: make(map[string]int), perIssuer: perIssuer, total: total}
 }
 
+// Spend remembers a verified assertion's jti until its exp, or answers
+// ErrReplayed if it was spent before. The grant calls it last, once the token
+// is signed and before it is answered (CLAUDE.md invariant 18), so only an
+// issued token spends one.
+func (c *ReplayCache) Spend(a Assertion, now time.Time) error {
+	return c.CheckAndRemember(a.Issuer, a.JTI, time.Unix(a.Expires, 0), now)
+}
+
 // CheckAndRemember reports whether (iss, jti) has been seen before pruning,
 // and if not, remembers it until exp. now is the caller's clock, so this is
 // testable without sleeping.
@@ -76,13 +84,6 @@ func NewReplayCacheBounded(perIssuer, total int) *ReplayCache {
 // a caller under real load is exactly the caller whose stale entries are also
 // being produced fastest. A repeat is judged before the bounds, so a spent jti
 // is a replay even from an issuer at its bound.
-// Spend remembers a verified assertion's jti until its exp, or answers
-// ErrReplayed if it was spent before. The grant calls it last, immediately
-// before it signs (CLAUDE.md invariant 18), so only an issued token spends one.
-func (c *ReplayCache) Spend(a Assertion, now time.Time) error {
-	return c.CheckAndRemember(a.Issuer, a.JTI, time.Unix(a.Expires, 0), now)
-}
-
 func (c *ReplayCache) CheckAndRemember(iss, jti string, exp, now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

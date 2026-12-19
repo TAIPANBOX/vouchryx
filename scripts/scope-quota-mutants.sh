@@ -24,17 +24,21 @@ R = "internal/revoke/revoke.go"
 S = "internal/api/store.go"
 A = "internal/api/api.go"
 XA = "internal/api/xaa.go"
+AG = "internal/api/agents.go"
 REV = "internal/revoke"
 API = "internal/api"
 SHARE = ["TestAScopedKeyHoldsAtMostItsShareOfTheList"]
 RESERVE = ["TestScopedKeysTogetherLeaveRoomForTheUnscoped"]
-BANS = ["TestAScopedBanCountsAgainstItsShare"]
 REPEAT = ["TestARepeatedScopedRevocationAtTheShareIsNotRefused"]
 NOPREFIX = ["TestAScopedAddWithNoPrefixIsRefused"]
 DOOR = ["TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys"]
 RES = ["TestARefusedResourceDoesNotSpendTheIdJag"]
 BAN = ["TestARefusalForABannedPartyDoesNotSpendTheIdJag"]
 REPLAY = ["TestAReplayedIdJagIsRefused"]
+BANRES = ["TestScopedBansTogetherLeaveRoomForTheUnscoped"]
+BANLIFE = ["TestAScopedKeysStandingBansAreNotCappedByItsShare"]
+SIGN = ["TestASigningThatFailedDoesNotSpendTheIdJag"]
+PSIGN = ["TestASigningThatFailedDoesNotSpendThePeerToken"]
 M = [
  # id, what the mutant does, file, text, replacement, package, killing tests
  ("Q1", "the per-scope share is not checked for an entry", R,
@@ -53,29 +57,33 @@ M = [
   "\tif len(l.entries) >= MaxEntries-ReservedForUnscoped {",
   REV, RESERVE),
  ("Q5", "the share counts every subject, not the scope's", R,
-  "\t\tif strings.HasPrefix(x.Subject, prefix) {\n\t\t\tn++", "\t\tif len(x.Subject) >= 0 {\n\t\t\tn++",
+  "\t\tif strings.HasPrefix(x.Subject, prefix) {\n\t\t\tn++", "\t\tif strings.HasPrefix(x.Subject, \"\") {\n\t\t\tn++",
   REV, SHARE),
- ("Q6", "standing bans are not held to the share", R,
-  "\t\t\tif prefix != \"\" && l.bansUnder(prefix) >= MaxEntriesPerScope {",
-  "\t\t\tif false && l.bansUnder(prefix) >= MaxEntriesPerScope {",
-  REV, BANS),
+ ("Q6", "the scoped keys' bans may take the reserve", R,
+  "len(l.bans) >= MaxEntries || prefix != \"\" && len(l.bans) >= MaxEntries-ReservedForUnscoped",
+  "len(l.bans) >= MaxEntries",
+  REV, BANRES),
  ("Q7", "the quota is asked before a repeat is recognised", R,
   "\tfor i, x := range l.entries {\n\t\tif !sameRevocation(x, e) {",
   "\tif prefix != \"\" && l.entriesUnder(prefix) >= MaxEntriesPerScope {\n\t\treturn ErrScopeFull\n\t}\n\tfor i, x := range l.entries {\n\t\tif !sameRevocation(x, e) {",
   REV, REPEAT),
  ("Q8", "an empty prefix is taken as no scope", R,
-  "\tif prefix == \"\" {\n\t\treturn ErrScopeFull\n\t}", "",
+  "\tif prefix == \"\" {\n\t\treturn ErrNoScope\n\t}", "",
   REV, NOPREFIX),
- ("Q9", "the revoke route hands no scope to the list", A,
-  "\t\tscope = key.Prefix", "\t\tscope = \"\"",
+ ("Q9", "the revoke route hands the zero key to the list", A,
+  "s.recordRevocation(e, rec, key)", "s.recordRevocation(e, rec, config.RevokeKey{})",
   API, DOOR),
- ("Q10", "recordRevocation ignores the scope", S,
-  "\tif scope != \"\" {\n\t\tadd = func", "\tif false {\n\t\tadd = func",
+ ("Q10", "recordRevocation ignores the key's scope", S,
+  "\tif key.Scoped {\n\t\tadd = func", "\tif false {\n\t\tadd = func",
   API, DOOR),
  ("Q11", "a full share is answered as success", A,
   "\t\trefused(http.StatusServiceUnavailable, \"temporarily_unavailable\", \"revocation_scope_full\"",
   "\t\tw.WriteHeader(http.StatusOK)\n\t\t_ = refused\n\t\t_ = keyActor\n\t\treturn\n\t\trefused(http.StatusServiceUnavailable, \"temporarily_unavailable\", \"revocation_scope_full\"",
   API, DOOR),
+ ("Q12", "standing bans are held to the live share", R,
+  "\t\tif _, standing := l.bans[e.Subject]; !standing {\n",
+  "\t\tif _, standing := l.bans[e.Subject]; !standing && prefix != \"\" && len(l.bans) >= MaxEntriesPerScope {\n\t\t\treturn ErrScopeFull\n\t\t}\n\t\tif _, standing := l.bans[e.Subject]; !standing {\n",
+  REV, BANLIFE),
  ("X1", "the jti is spent before the resource is selected", XA,
   "\teffectiveResource, err := xaa.SelectResource(",
   "\tif err := s.Replay.Spend(result, now); err != nil {\n\t\tdeny(\"invalid_grant\", xaaReasonFor(err), nil)\n\t\treturn\n\t}\n\teffectiveResource, err := xaa.SelectResource(",
@@ -87,6 +95,14 @@ M = [
  ("X3", "the jti is never spent", XA,
   "\tif err := s.Replay.Spend(result, now); err != nil {", "\tif err := error(nil); err != nil {",
   API, REPLAY + RES),
+ ("X4", "the jti is spent before the token is signed", XA,
+  "\tsigned, ok := s.signOrRefuse(w, \"JWT\", claims)\n\tif !ok {\n\t\treturn\n\t}\n",
+  "\tif err := s.Replay.Spend(result, now); err != nil {\n\t\tdeny(\"invalid_grant\", xaaReasonFor(err), nil)\n\t\treturn\n\t}\n\tsigned, ok := s.signOrRefuse(w, \"JWT\", claims)\n\tif !ok {\n\t\treturn\n\t}\n",
+  API, SIGN),
+ ("X5", "a peer's jti is spent before the token is signed", AG,
+  "\tsigned, ok := s.signOrRefuse(w, \"at+jwt\", claims)\n\tif !ok {\n\t\treturn\n\t}\n",
+  "\tif cred.peer != nil {\n\t\t_ = s.PeerReplay.CheckAndRemember(cred.peer.Issuer, cred.peer.JTI, cred.peer.Expires, now)\n\t}\n\tsigned, ok := s.signOrRefuse(w, \"at+jwt\", claims)\n\tif !ok {\n\t\treturn\n\t}\n",
+  API, PSIGN),
 ]
 
 only = set(sys.argv[1:]) or set(os.environ.get("SCOPE_MUTANTS", "").split())

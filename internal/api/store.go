@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/TAIPANBOX/vouchryx/internal/audit"
+	"github.com/TAIPANBOX/vouchryx/internal/config"
 	"github.com/TAIPANBOX/vouchryx/internal/revoke"
 )
 
@@ -73,16 +74,15 @@ type StoreCompaction struct {
 // journal's, after which e is in force and the record of it is not kept
 // (invariant 39).
 //
-// scope is the prefix of the scoped revoke key that asked (invariant 30), or
-// empty for a key that can revoke anybody and for this service's own
-// revocations; a scoped one is held to its share of the list
-// (revoke.MaxEntriesPerScope).
-func (s *Server) recordRevocation(e revoke.Entry, a audit.Record, scope string) (listErr, storeErr, auditErr error) {
+// key is the revoke key that asked (invariant 30); a scoped one is held to its
+// prefix's share of the list (revoke.MaxEntriesPerScope) and to the reserve.
+// This service's own revocations pass the zero key and meet MaxEntries alone.
+func (s *Server) recordRevocation(e revoke.Entry, a audit.Record, key config.RevokeKey) (listErr, storeErr, auditErr error) {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	add := s.Revs.Add
-	if scope != "" {
-		add = func(e revoke.Entry) error { return s.Revs.AddScoped(e, scope) }
+	if key.Scoped {
+		add = func(e revoke.Entry) error { return s.Revs.AddScoped(e, key.Prefix) }
 	}
 	if err := add(e); err != nil {
 		return err, nil, nil

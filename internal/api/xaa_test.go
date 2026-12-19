@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -525,5 +526,54 @@ func TestARefusalForABannedPartyDoesNotSpendTheIdJag(t *testing.T) {
 	s.srv.Revs.Lift(agent)
 	if w, body := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil); w.Code != http.StatusOK {
 		t.Fatalf("the same ID-JAG after the ban was lifted: %d %v", w.Code, body)
+	}
+}
+
+// A signing that failed leaves the client its ID-JAG: the jti is spent only
+// once a token exists (invariant 18).
+func TestASigningThatFailedDoesNotSpendTheIdJag(t *testing.T) {
+	s := newXAAStand(t)
+	assertion := s.mintIDJAG(t, nil)
+	real := s.srv.Signer
+	s.srv.Signer = unreadySigner{}
+	if w, _ := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("with no certified key: %d, want 503", w.Code)
+	}
+	s.srv.Signer = real
+	if w, body := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil); w.Code != http.StatusOK {
+		t.Fatalf("the same ID-JAG once a key is certified: %d %v", w.Code, body)
+	}
+}
+
+// Many presentations of one ID-JAG at once issue exactly one token: the spend
+// is one atomic step even though it now follows the signing.
+func TestManyPresentationsOfOneIdJagAtOnceIssueOneToken(t *testing.T) {
+	s := newXAAStand(t)
+	assertion := s.mintIDJAG(t, nil)
+	const n = 64
+	codes := make(chan int, n)
+	var start sync.WaitGroup
+	start.Add(1)
+	var done sync.WaitGroup
+	for i := 0; i < n; i++ {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			w, _ := s.redeemXAA(t, xaaClientID, xaaClientSecret, assertion, nil)
+			codes <- w.Code
+		}()
+	}
+	start.Done()
+	done.Wait()
+	close(codes)
+	ok := 0
+	for c := range codes {
+		if c == http.StatusOK {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d of %d presentations of one ID-JAG were issued a token, want 1", ok, n)
 	}
 }

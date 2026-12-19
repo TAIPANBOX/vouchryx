@@ -49,6 +49,18 @@ Feature: Cross App Access, the resource side
     When it presents a valid ID-JAG, the ban is lifted, and it presents the same ID-JAG again
     Then the first is refused and the second is issued a token
 
+  # @test:TestASigningThatFailedDoesNotSpendTheIdJag
+  Scenario: An ID-JAG presented while no signing key is certified can be presented again
+    Given a valid ID-JAG and no certified signing key
+    When it is presented, a key is certified, and the same ID-JAG is presented again
+    Then the first is refused and the second is issued a token
+
+  # @test:TestManyPresentationsOfOneIdJagAtOnceIssueOneToken
+  Scenario: One ID-JAG presented many times at once is issued one token
+    Given one valid ID-JAG
+    When it is presented sixty-four times at the same moment
+    Then exactly one presentation is issued a token
+
   # @test:TestAReplayedIdJagIsRefused
   Scenario: The same assertion cannot be redeemed twice
     Given an ID-JAG that has already been redeemed once

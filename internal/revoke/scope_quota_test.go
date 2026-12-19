@@ -81,33 +81,62 @@ func TestScopedKeysTogetherLeaveRoomForTheUnscoped(t *testing.T) {
 	}
 }
 
-func TestAScopedBanCountsAgainstItsShare(t *testing.T) {
+func TestAScopedKeysStandingBansAreNotCappedByItsShare(t *testing.T) {
+	// A ban never lapses, so a share of standing bans would be a lifetime
+	// ceiling: a feed that bans leavers would be refused for good after its
+	// thousandth, and the leaver's tokens with it. Only the ban's live half
+	// counts in the share, and the bans together only meet the reserve.
 	now := time.Unix(1_800_000_000, 0)
 	l := NewWithClock(func() time.Time { return now })
-	for i := 0; i < MaxEntriesPerScope; i++ {
-		e := scopedEntry(scopeA, i, now)
-		e.Ban = true
-		if err := l.AddScoped(e, scopeA); err != nil {
-			t.Fatalf("ban %d inside the share: %v", i, err)
+	for round := 0; round < 3; round++ {
+		for i := 0; i < MaxEntriesPerScope; i++ {
+			e := scopedEntry(scopeA, round*MaxEntriesPerScope+i, now)
+			e.Ban = true
+			if err := l.AddScoped(e, scopeA); err != nil {
+				t.Fatalf("round %d ban %d: %v", round, i, err)
+			}
 		}
+		e := scopedEntry(scopeA, 99_999, now)
+		e.Ban = true
+		if err := l.AddScoped(e, scopeA); !errors.Is(err, ErrScopeFull) {
+			t.Fatalf("round %d: a ban past the live share within the hour: %v, want ErrScopeFull", round, err)
+		}
+		now = now.Add(2 * time.Hour)
 	}
-	// Let every revocation half lapse: the bans stand and still count.
-	now = now.Add(2 * time.Hour)
-	e := scopedEntry(scopeA, MaxEntriesPerScope, now)
+	if _, banned := l.Banned([]string{scopeA + "p0"}); !banned {
+		t.Fatal("the first ban does not stand")
+	}
+}
+
+func TestScopedBansTogetherLeaveRoomForTheUnscoped(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	l := NewWithClock(func() time.Time { return now })
+	n := 0
+	for n < MaxEntries-ReservedForUnscoped {
+		for i := 0; i < MaxEntriesPerScope && n < MaxEntries-ReservedForUnscoped; i++ {
+			e := scopedEntry(scopeA, n, now)
+			e.Ban = true
+			if err := l.AddScoped(e, scopeA); err != nil {
+				t.Fatalf("scoped ban %d below the reserve: %v", n, err)
+			}
+			n++
+		}
+		now = now.Add(2 * time.Hour)
+	}
+	e := scopedEntry("user://b.example/", 0, now)
 	e.Ban = true
-	if err := l.AddScoped(e, scopeA); !errors.Is(err, ErrScopeFull) {
-		t.Fatalf("a ban past the scope's share of standing bans: %v, want ErrScopeFull", err)
+	if err := l.AddScoped(e, "user://b.example/"); !errors.Is(err, ErrListFull) {
+		t.Fatalf("a scoped ban into the reserve: %v, want ErrListFull", err)
 	}
-	plain := scopedEntry(scopeA, MaxEntriesPerScope+1, now)
-	if err := l.AddScoped(plain, scopeA); err != nil {
-		t.Fatalf("a plain revocation once the lapsed entries are pruned: %v", err)
+	if err := l.Add(Entry{Subject: "agent://td/stop", IssuedBefore: now.Unix(), Expires: now.Add(time.Hour).Unix(), Actor: "op", Reason: "stop", Ban: true}); err != nil {
+		t.Fatalf("an unscoped ban inside the reserve: %v", err)
 	}
 }
 
 func TestAScopedAddWithNoPrefixIsRefused(t *testing.T) {
 	l := New()
 	now := time.Now()
-	if err := l.AddScoped(scopedEntry("user://x/", 0, now), ""); err == nil {
-		t.Fatal("a scoped add with an empty prefix was accepted")
+	if err := l.AddScoped(scopedEntry("user://x/", 0, now), ""); !errors.Is(err, ErrNoScope) {
+		t.Fatalf("a scoped add with an empty prefix: %v, want ErrNoScope", err)
 	}
 }

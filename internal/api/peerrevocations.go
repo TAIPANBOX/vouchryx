@@ -317,7 +317,7 @@ func (s *Server) mirrorOne(iss, id string, at time.Time, out *PeerListPass) erro
 	listErr, storeErr, auditErr := s.recordRevocation(e, audit.Record{
 		Action: audit.ActionPeerRevoked, Subject: id, Actor: e.Actor, Reason: e.Reason,
 		IssuedBefore: e.IssuedBefore, Expires: e.Expires,
-	}, "")
+	}, config.RevokeKey{})
 	if listErr != nil {
 		if out.Failed == nil {
 			out.Failed = map[string]error{}

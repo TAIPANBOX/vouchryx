@@ -813,11 +813,7 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 		e.IssuedBefore = now.Unix()
 	}
 	rec.IssuedBefore, rec.Expires = e.IssuedBefore, e.Expires
-	scope := ""
-	if key.Scoped {
-		scope = key.Prefix
-	}
-	listErr, storeErr, auditErr := s.recordRevocation(e, rec, scope)
+	listErr, storeErr, auditErr := s.recordRevocation(e, rec, key)
 	if errors.Is(listErr, revoke.ErrScopeFull) {
 		// The key's own share is used up, the list is not: the operator's
 		// key can still revoke, and the log says which of the two it was.
@@ -828,7 +824,7 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 		// A caller who cannot revoke because the list is full must be told
 		// something different from "your revocation is malformed": this is
 		// the operator's own list under load, not a bad request.
-		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_list_full", map[string]any{"detail": listErr.Error()})
+		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_list_full", map[string]any{"detail": listErr.Error(), "key": keyActor, "scoped": key.Scoped})
 		return
 	}
 	if auditErr != nil {
