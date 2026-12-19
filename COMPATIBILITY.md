@@ -52,7 +52,7 @@ Every name in `components.json` (under `checked.env`) keeps its meaning and its 
 
 `VOUCHRYX_ADDR`, `VOUCHRYX_ISSUER`, `VOUCHRYX_SIGNING_KEY`, `VOUCHRYX_TRUSTED_ISSUERS`, `VOUCHRYX_TTL_SECONDS`, `VOUCHRYX_EVENTS_PATH`, `VOUCHRYX_REVOKE_KEYS`, `VOUCHRYX_REVOCATIONS_PATH`, `VOUCHRYX_CLIENTS`, `VOUCHRYX_RESOURCES`, `VOUCHRYX_XAA_REQUIRE_DPOP`, `VOUCHRYX_ALLOWED_AUDIENCES`, `VOUCHRYX_AGENTS`, `VOUCHRYX_AGENTS_FILE`, `VOUCHRYX_WORKLOAD_ISSUERS`, `VOUCHRYX_JWKS_RELOAD_SECONDS`, `VOUCHRYX_SIGNING_KEYS_PUBLISHED`, `VOUCHRYX_SIGNER`, `VOUCHRYX_KEYRYX_URL`, `VOUCHRYX_KEYRYX_CONSUMER`, `VOUCHRYX_KEYRYX_SOCKET`, `VOUCHRYX_KEYRYX_CREDENTIAL_FILE`, `VOUCHRYX_KEYRYX_ROOT_PIN`.
 
-The variables the 1.0 pull requests add (`VOUCHRYX_PEER_REVOCATIONS`, `VOUCHRYX_PEER_REVOCATIONS_RELOAD_SECONDS`, `VOUCHRYX_AUDIT_PATH`, `VOUCHRYX_AGENTS_RELOAD_SECONDS`) join this list when those pull requests merge. Also frozen: the line grammars of `VOUCHRYX_TRUSTED_ISSUERS` (with `|unbound`), `VOUCHRYX_WORKLOAD_ISSUERS` (with `|peer`), `VOUCHRYX_AGENTS`, `VOUCHRYX_CLIENTS` and `VOUCHRYX_REVOKE_KEYS` (`key|rights|prefix`), and the rule that a malformed value refuses the start with exit code 2 (invariants 8, 16).
+The variables the 1.0 pull requests add (`VOUCHRYX_PEER_REVOCATIONS`, `VOUCHRYX_PEER_REVOCATIONS_RELOAD_SECONDS`, `VOUCHRYX_AUDIT_PATH`, `VOUCHRYX_AGENTS_RELOAD_SECONDS`) are part of this list. Also frozen: the line grammars of `VOUCHRYX_TRUSTED_ISSUERS` (with `|unbound`), `VOUCHRYX_WORKLOAD_ISSUERS` (with `|peer`), `VOUCHRYX_AGENTS`, `VOUCHRYX_CLIENTS` and `VOUCHRYX_REVOKE_KEYS` (`key|rights|prefix`), and the rule that a malformed value refuses the start with exit code 2 (invariants 8, 16).
 
 ### On-disk formats
 

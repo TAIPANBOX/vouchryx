@@ -136,13 +136,13 @@ on the request path of every enforcement point at once.
 
 ## Install
 
-Pull the published image (`ghcr.io/taipanbox/vouchryx:v0.11.0`, built for
+Pull the published image (`ghcr.io/taipanbox/vouchryx:v1.0.0`, built for
 `linux/amd64` and `linux/arm64` by `.github/workflows/release.yml`, signed
 keyless and carrying an SBOM and a provenance attestation), or build from
 source.
 
 ```sh
-docker pull ghcr.io/taipanbox/vouchryx:v0.11.0
+docker pull ghcr.io/taipanbox/vouchryx:v1.0.0
 
 docker run --rm -p 4310:4310 \
   -e VOUCHRYX_ADDR=0.0.0.0:4310 \
@@ -150,7 +150,7 @@ docker run --rm -p 4310:4310 \
   -e VOUCHRYX_SIGNING_KEY=/keys/signing.pem \
   -e VOUCHRYX_TRUSTED_ISSUERS='https://idp.example.com|https://vouchryx.example.com|/keys/idp.jwks.json' \
   -v "$(pwd)/keys":/keys:ro \
-  ghcr.io/taipanbox/vouchryx:v0.11.0
+  ghcr.io/taipanbox/vouchryx:v1.0.0
 ```
 
 The three required variables are `VOUCHRYX_ISSUER`, `VOUCHRYX_SIGNING_KEY` (unless `VOUCHRYX_SIGNER=keyryx`) and
@@ -177,10 +177,10 @@ attestation and an SBOM, from the first tag on. With `cosign` and `gh`
 installed:
 
 ```sh
-cosign verify ghcr.io/taipanbox/vouchryx:v0.11.0 \
+cosign verify ghcr.io/taipanbox/vouchryx:v1.0.0 \
   --certificate-identity-regexp '^https://github.com/TAIPANBOX/vouchryx/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/taipanbox/vouchryx:v0.11.0 -R TAIPANBOX/vouchryx
+gh attestation verify oci://ghcr.io/taipanbox/vouchryx:v1.0.0 -R TAIPANBOX/vouchryx
 ```
 
 ## Configuration
@@ -455,7 +455,7 @@ server and requiring it to accept, or refuse, what the client produced.
 
 ## Cross App Access
 
-`@claude 2026-09-24`, a decision taken under delegated authority and open to reversal: this service is also a resource authorization server
+`@claude 2026-09-24`, a decision taken under delegated authority and confirmed for 1.0: this service is also a resource authorization server
 for Cross App Access, the pattern an enterprise identity provider uses to let
 one app hand another app proof of who a person is without ever sharing a
 password or a session: RFC 7523's jwt-bearer grant, redeeming an ID-JAG
@@ -638,7 +638,7 @@ How long each half takes, for an operator timing a quarantine:
 | What stops | When | Measured on stack-k8s, 2026-12-10 |
 |---|---|---|
 | new tokens for the removed agent | at the next reread: every `VOUCHRYX_AGENTS_RELOAD_SECONDS` (default 5 s) or at once on SIGHUP, plus the time the file takes to arrive (a ConfigMap's kubelet sync) | about 43 s from the ConfigMap edit, with the reread then at 30 s |
-| tokens it already holds, at a door | that reread, plus the door's next poll of `/v1/revocations` (tokenfuse: `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 12 s) | 9.5 to 10.8 s from a revocation to the gateway's first refusal |
+| tokens it already holds, at a door | that reread, plus the door's next poll of `/v1/revocations` (tokenfuse: `TOKENFUSE_DELEGATION_REVOCATIONS_INTERVAL_MS`, default 3 s) | 9.5 to 10.8 s from a revocation to the gateway's first refusal |
 | an agent removed while the service was down | at the start, from the enrolled record beside the store; then the door's next poll | |
 | a line whose credential, `unit` or `org` changed under the same agent id | never: that is the same agent, re-keyed or re-billed, not a removal; its tokens keep the old values for their life; revoke what it holds through `POST /v1/revoke` | |
 | this site's token, used as a peer assertion at another site | at that site, after its carrier's next fetch of this site's signed list and its next read (default 3 s each), when it reads this site's list; a site that marks this one `unread` takes it only once and only while it lives (five minutes); ban the agent there too | |
@@ -1325,7 +1325,8 @@ How this version works, and where each claim was run.
   delegation tokens as the later ones. There is no lineage in a token, so
   revoking a parent by `jti` does not cascade to tokens already exchanged from
   it (revoke the party by `subject` for that).
-- **The name is a placeholder** and was never confirmed.
+- **The name `vouchryx` is final** (`@decided 2026-12-18`): the image `ghcr.io/taipanbox/vouchryx`, the event `source` and the issuer convention keep it.
+- **One process owns a revocation store** (`@decided 2026-12-18`): a second one refuses to start, and high availability is left to 2.0 (invariant 38).
 - **`scripts/the-algorithm-comes-from-the-key.sh` no longer measures anything
   here**, because the file it reads moved. It is removed rather than left
   reporting OK on nothing: a gate whose subject is gone must say so, and the
