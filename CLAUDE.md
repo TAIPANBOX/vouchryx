@@ -28,6 +28,11 @@ acting against anyone else.
 
 ## Invariants
 
+`@decided 2026-12-18`: every design this file once called open to reversal
+(invariants 18, 22, 23, and 25 to 39) is confirmed as the 1.0 contract. A change
+to any of them after 1.0 needs a major version; `COMPATIBILITY.md` lists what
+is frozen. Where an invariant says "confirmed for 1.0", that is this decision.
+
 1. **The permitted algorithms come from the KEY TYPE, never from the token
    header.** The header is written by whoever presents the token. Without this,
    the public key from our own JWKS becomes an HMAC secret and every token
@@ -432,7 +437,7 @@ not a convenience.
 
     **Compacted while running, and a compaction never loses a write a caller was
     told about nor brings back a lifted ban.** `@claude 2026-12-18`: the design
-    is this repository's, open to reversal. The watcher's pass
+    is this repository's, confirmed for 1.0. The watcher's pass
     (`cmd/vouchryx` `logAgentReloads`) asks `api.Server.CompactStore`, which compacts
     once the lines appended since the last rewrite reach the larger of 1,000
     and twice the live entries, or the file reaches the larger of 4 MiB and
@@ -492,7 +497,7 @@ not a convenience.
 
 18. **A jwt-bearer redemption (Cross App Access, `internal/xaa`) is checked in
     one fixed order, and every refusal is oracle-free.** `@claude 2026-09-24`, a
-    decision taken under delegated authority and open to reversal:
+    decision taken under delegated authority and confirmed for 1.0:
     this service is the estate's resource authorization server for an ID-JAG
     (draft-ietf-oauth-identity-assertion-authz-grant-04), because it already
     holds an issuer, a published JWKS, trusted issuers verified with the key
@@ -674,7 +679,7 @@ not a convenience.
     accepts a token minted for any audience; the matcher agrees, matching
     nothing against an empty expectation. `@claude 2026-10-17`, the design
     details (the unset default, the whole-set rule, `invalid_target` as the
-    code) are this repository's reading of the decision, open to reversal.
+    code) are this repository's reading of the decision, confirmed for 1.0.
     *(tests: `TestWithNoAllowListOnlyTheIssuerIsIssuable`,
     `TestAnAudienceOffTheAllowListIsRefusedWithInvalidTarget`,
     `TestTheAllowListMatchesExactlyAndNotByPrefix`,
@@ -717,7 +722,7 @@ not a convenience.
     credential, and each request is made fresh by the DPoP proof.
     `@claude 2026-10-18`, the details (the order, the encoding rule, no replay
     check on the assertion, the conditional trusted issuers) are this
-    repository's reading of the decision, open to reversal.
+    repository's reading of the decision, confirmed for 1.0.
     *(tests: `TestAnEnrolledAgentGetsAShortLivedBoundAccessToken`,
     `TestWithNoAgentsConfiguredTheClientCredentialsGrantRefusesEveryCall`,
     `TestAWrongEnrolmentKeyGetsNoAgentToken`, `TestNoProofMeansNoAgentToken`,
@@ -816,7 +821,7 @@ not a convenience.
     the agent-security review are closed in the wave they were assigned to,
     F-013's unbound-token case among them. `@claude 2026-10-18`: the rule, the
     marker's syntax, the refusal and the record field below are this
-    repository's design of that decision, open to reversal.
+    repository's design of that decision, confirmed for 1.0.
 
     An exchange binds its result to a key the presenter proved, and the holder
     check that makes the binding mean something runs only when the subject token
@@ -859,7 +864,7 @@ not a convenience.
     `@decided 2026-10-17`: the wave-2 decision on this service's signing key
     (D6 (a)), a working key generated in memory and certified by Keyryx for 72
     hours, with Keyryx's set published at the URL verifiers already poll.
-    `@claude 2026-10-18`: the rest is this repository's design, open to reversal:
+    `@claude 2026-10-18`: the rest is this repository's design, confirmed for 1.0:
     the renewal point (keyclient's rule, half the statement's life, which for 72
     hours is every 36 hours, not the daily cadence the decision names: README
     Limits), the file key published but never used during the overlap, the
@@ -952,7 +957,7 @@ not a convenience.
     new key was in the published set the same second, and a token signed by it was
     refused with `no key in the set has that kid` for as long as the process
     lived, because `VOUCHRYX_TRUSTED_ISSUERS` and `VOUCHRYX_WORKLOAD_ISSUERS` read
-    each key set file once. The design is this repository's, open to reversal: the
+    each key set file once. The design is this repository's, confirmed for 1.0: the
     files are read again every `VOUCHRYX_JWKS_RELOAD_SECONDS` (default 30, `0`
     never, a whole number of seconds up to a day, compared before it is multiplied
     into a duration as in invariant 16), and this service still fetches nothing,
@@ -1128,7 +1133,7 @@ not a convenience.
 
 33. **An agent is enrolled and removed without a restart, and a list this
     service cannot read in full never replaces the one it holds.** `@claude
-    2026-12-05`: the design is this repository's, open to reversal, made on the
+    2026-12-05`: the design is this repository's, confirmed for 1.0, made on the
     owner's approval (relayed by the supervising session) to close the gap
     measured in the home lab that day: enrolling an agent meant editing
     `VOUCHRYX_AGENTS` and recreating the container, and in keyryx mode the new
@@ -1210,7 +1215,7 @@ not a convenience.
 
 34. **A peer site's agent token is taken only bound, short-lived and once, and
     names only an agent bound to that peer.** `@claude 2026-12-09`: the design
-    is this repository's, open to reversal, taken for the multi-site agent run
+    is this repository's, confirmed for 1.0, taken for the multi-site agent run
     (a lab site and a cloud site under one budget and policy) on the reading
     that the doors keep one issuer each and the trust between sites lives
     here, through the client_credentials grant's RFC 7523 assertion and DPoP,
@@ -1256,7 +1261,7 @@ not a convenience.
     or not at all where the operator marks that peer `unread`.
 
     **The jti cache holds each peer to its own share.** `@claude 2026-12-18`:
-    the design is this repository's, open to reversal, taken to close the limit
+    the design is this repository's, confirmed for 1.0, taken to close the limit
     the README named (one cache of 10,000 shared by every peer, so one peer
     exchanging about thirty a second filled it in five minutes and every peer's
     exchange was refused). `xaa.ReplayCache` now keeps two bounds, both failing
@@ -1332,7 +1337,7 @@ not a convenience.
 
 35. **An agents file that names no agent enrols nobody, and an agent the file
     no longer names loses every token it holds.** `@claude 2026-12-10`: the
-    design is this repository's, open to reversal, taken to close what the
+    design is this repository's, confirmed for 1.0, taken to close what the
     stack-k8s run on AWS measured that day against v0.10.0: removing an agent's
     line stopped new tokens after about 43 seconds (the 30 second reread plus
     the ConfigMap's delivery), but a token it already held kept working until it
@@ -1631,7 +1636,7 @@ not a convenience.
 37. **This site's list is served signed, one list per second, and a peer's
     subject revocation is mirrored onto the agent bound to it here, once per
     process.**
-    `@claude 2026-12-18`: the design is this repository's, open to reversal.
+    `@claude 2026-12-18`: the design is this repository's, confirmed for 1.0.
     `GET /v1/revocations.jws` is the public list of invariant 21 plus `iss`,
     signed through `internal/signer` by the key that signs this site's tokens
     (invariant 27), header `typ: vouchryx-revocations+jwt`
@@ -1721,7 +1726,7 @@ not a convenience.
     same script, P17 to P27, P40 to P50, P52 to P57 and P62 to P65. Scenarios: `features/peer-issuers.feature`)*
 
 38. **One process owns a revocation store, and a second refuses to start.**
-    `@claude 2026-12-18`: the design is this repository's, open to reversal, and
+    `@claude 2026-12-18`: the design is this repository's, confirmed for 1.0, and
     the single instance is the shape recommended for 1.0 with high availability
     left to a later major version. `revoke.OpenStore` takes an exclusive,
     non-blocking `flock` on `VOUCHRYX_REVOCATIONS_PATH.lock` BEFORE it reads or
@@ -1768,7 +1773,7 @@ not a convenience.
     append-only journal kept by this service, rather than new event types in
     the agent-passport SPEC; no event is invented for a non-agent subject and
     no `agent_id` is made up. `@claude 2026-12-18`: the rest is this
-    repository's design, open to reversal.
+    repository's design, confirmed for 1.0.
 
     The gap it closes: `delegation_revoked` is filed under the revocation's
     subject and `emit` drops anything that is not an `agent://` (SPEC 6.1), so
