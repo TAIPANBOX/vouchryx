@@ -814,6 +814,13 @@ func (s *Server) revokeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	rec.IssuedBefore, rec.Expires = e.IssuedBefore, e.Expires
 	listErr, storeErr, auditErr := s.recordRevocation(e, rec, key)
+	if errors.Is(listErr, revoke.ErrScopeBansFull) {
+		// The prefix holds as many standing bans as it may, for good: only a
+		// lift, or a bare key, frees room, which the log says apart from the
+		// hourly share.
+		refused(http.StatusServiceUnavailable, "temporarily_unavailable", "revocation_scope_bans_full", map[string]any{"detail": listErr.Error(), "key": keyActor})
+		return
+	}
 	if errors.Is(listErr, revoke.ErrScopeFull) {
 		// The key's own share is used up, the list is not: the operator's
 		// key can still revoke, and the log says which of the two it was.

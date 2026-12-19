@@ -178,18 +178,29 @@ var ErrListFull = errors.New("revocation list is at its ceiling")
 // The share is the PREFIX's, counted from the list itself, so it needs no
 // state of its own and holds across a restart: every live entry under the
 // prefix counts, whoever wrote it (a bare key, a removal, a narrower scoped
-// key whose prefix lies under this one). Standing bans are not in the share,
-// because a ban never lapses and a share of them would be a lifetime ceiling
-// on a feed that bans leavers; a ban's revocation half is a live entry and
-// counts like any other, and the bans together meet only the reserve.
+// key whose prefix lies under this one). Standing bans are not in the hourly
+// share, because a ban never lapses; a ban's revocation half is a live entry
+// and counts like any other, and the standing bans under one prefix meet
+// MaxBansPerScope and the reserve.
+//
+// MaxBansPerScope caps the standing bans under one prefix at half of what the
+// scoped keys may hold together, so one leaked scoped key cannot take every
+// ban the others could make. It is a lifetime ceiling, since bans never
+// lapse: past it a lift, or a bare key, is the way on, and the refusal says so
+// apart from the hourly share (ErrScopeBansFull).
 const (
 	MaxEntriesPerScope  = 1_000
 	ReservedForUnscoped = 1_000
+	MaxBansPerScope     = (MaxEntries - ReservedForUnscoped) / 2
 )
 
 // ErrScopeFull is returned by AddScoped when the key's prefix already holds
 // MaxEntriesPerScope live entries, or standing bans for a new ban.
 var ErrScopeFull = errors.New("the revoke key's scope holds as many live entries as it may")
+
+// ErrScopeBansFull is returned by AddScoped for a new ban when the prefix
+// already holds MaxBansPerScope standing bans.
+var ErrScopeBansFull = errors.New("the revoke key's scope holds as many standing bans as it may")
 
 // ErrNoScope is returned by AddScoped for an empty prefix.
 var ErrNoScope = errors.New("a scoped revocation names no prefix")
@@ -238,6 +249,9 @@ func (l *List) add(e Entry, prefix string) error {
 			if len(l.bans) >= MaxEntries || prefix != "" && len(l.bans) >= MaxEntries-ReservedForUnscoped {
 				return ErrListFull
 			}
+			if prefix != "" && l.bansUnder(prefix) >= MaxBansPerScope {
+				return ErrScopeBansFull
+			}
 		}
 		if e.Expires <= now {
 			l.recordBan(e)
@@ -281,6 +295,17 @@ func (l *List) entriesUnder(prefix string) int {
 	n := 0
 	for _, x := range l.entries {
 		if strings.HasPrefix(x.Subject, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// bansUnder counts the standing bans whose subject begins with prefix.
+func (l *List) bansUnder(prefix string) int {
+	n := 0
+	for subject := range l.bans {
+		if strings.HasPrefix(subject, prefix) {
 			n++
 		}
 	}

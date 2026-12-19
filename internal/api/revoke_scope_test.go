@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/TAIPANBOX/vouchryx/internal/config"
@@ -149,5 +150,25 @@ func TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys(t *testing.T) {
 	}
 	if w := a.ban(t, triage); w.Code != http.StatusOK {
 		t.Fatalf("the operator's key after the feed filled its share: %d %s", w.Code, w.Body)
+	}
+}
+
+// A prefix that holds as many standing bans as it may refuses the next ban
+// with its own log reason, so an operator knows a lift or a bare key is the
+// way on, not an hour's wait.
+func TestAScopedKeyAtItsPrefixsBansIsToldApartFromTheHourlyShare(t *testing.T) {
+	a := scopedStand(t)
+	logs := captureLog(t)
+	for i := 0; i < revoke.MaxBansPerScope; i++ {
+		if err := a.srv.Revs.Add(revoke.Entry{Subject: fmt.Sprintf("user://acme.example/b%d", i), Expires: 1, Actor: "op", Reason: "left", Ban: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := a.revoke(t, banJSON("user://acme.example/one-more"), bridgeKey)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(logs.String(), "revocation_scope_bans_full") {
+		t.Fatalf("a ban past the prefix's bans: %d %s\n%s", w.Code, w.Body, logs)
+	}
+	if w := a.revoke(t, revokeJSON("user://acme.example/one-more"), bridgeKey); w.Code != http.StatusOK {
+		t.Fatalf("a plain revocation from the same key: %d %s", w.Code, w.Body)
 	}
 }

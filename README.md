@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/vouchryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-876-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-878-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/runtime%20dependencies-1-blue.svg)
 
@@ -837,10 +837,10 @@ next action, as a failed write does.
 
 ## Testing
 
-642 tests. Tier T3: these are authorization decisions where a wrong answer is
+644 tests. Tier T3: these are authorization decisions where a wrong answer is
 silent.
 
-The badge counts runs, subtests included: 876 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
+The badge counts runs, subtests included: 878 of them. The two numbers answer different questions (how many `Test` functions, how many runs) and `scripts/readme-numbers.sh` holds both to the suite.
 
 **The peer issuer (invariant 34) was planted with 36 faults, one at a time: all
 36 were caught by a named test, two of them only after the suite was
@@ -922,12 +922,12 @@ revocation and the exchange (0, 1, 29, 59 and 61 seconds), because a clock
 frozen across both let a rule that held for one second pass them.
 
 **A scoped revoke key's share of the list and the jti spends (invariants 30,
-18 and 34) are held by 17 named mutants, each killed by the test named beside
+18 and 34) are held by 19 named mutants, each killed by the test named beside
 it in `scripts/scope-quota-mutants.sh`**, which CI runs on every pull request
 the same way: the share not asked, off by one, or counting every subject,
 asked before a repeat is recognised, an empty prefix taken as no scope, the
 reserve for the other keys dropped or held against them too, the scoped bans
-let into the reserve or held to the live share, the revoke route or
+let into the reserve, held to the live share or not capped under one prefix, a prefix at its bans logged as the hourly share, the revoke route or
 `recordRevocation` passing no scope, a full share answered as success, the
 ID-JAG's jti spent before the resource is selected, before the ban list is
 asked, before the token is signed, or never, and a peer's jti spent before the
@@ -1180,8 +1180,12 @@ How this version works, and where each claim was run.
   of that key, cannot fill the list the doors poll: past its share it is
   answered 503 (`revocation_scope_full` in the log) while a key that can revoke
   anybody, and this service's own removals and peer mirrors, still revoke.
-  Standing bans are not in the share, since a ban never lapses: a feed that
-  bans leavers is held to 1,000 an hour, not 1,000 for ever. The share is the
+  Standing bans are not in the hourly share, since a ban never lapses: a feed
+  that bans leavers is held to 1,000 an hour. They are capped apart at 4,500
+  under one prefix (`revoke.MaxBansPerScope`, half of what the scoped keys
+  hold together), so one leaked scoped key cannot take every ban the others
+  could make; that cap does not lapse, and its refusal is
+  `revocation_scope_bans_full` in the log: lift bans, or use a bare key. The share is the
   PREFIX's, counted from the list: two keys with one prefix share it, a
   narrower scoped key under a broader prefix fills the broader one's share
   too, and a bare key's revocations under the prefix count against it. A feed

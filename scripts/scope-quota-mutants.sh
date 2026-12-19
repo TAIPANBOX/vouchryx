@@ -39,6 +39,8 @@ BANRES = ["TestScopedBansTogetherLeaveRoomForTheUnscoped"]
 BANLIFE = ["TestAScopedKeysStandingBansAreNotCappedByItsShare"]
 SIGN = ["TestASigningThatFailedDoesNotSpendTheIdJag"]
 PSIGN = ["TestASigningThatFailedDoesNotSpendThePeerToken"]
+BANCAP = ["TestOnePrefixCannotTakeEveryScopedBan"]
+BANLOG = ["TestAScopedKeyAtItsPrefixsBansIsToldApartFromTheHourlyShare"]
 M = [
  # id, what the mutant does, file, text, replacement, package, killing tests
  ("Q1", "the per-scope share is not checked for an entry", R,
@@ -84,6 +86,14 @@ M = [
   "\t\tif _, standing := l.bans[e.Subject]; !standing {\n",
   "\t\tif _, standing := l.bans[e.Subject]; !standing && prefix != \"\" && len(l.bans) >= MaxEntriesPerScope {\n\t\t\treturn ErrScopeFull\n\t\t}\n\t\tif _, standing := l.bans[e.Subject]; !standing {\n",
   REV, BANLIFE),
+ ("Q13", "one prefix's standing bans are not capped", R,
+  "\t\t\tif prefix != \"\" && l.bansUnder(prefix) >= MaxBansPerScope {",
+  "\t\t\tif false && l.bansUnder(prefix) >= MaxBansPerScope {",
+  REV, BANCAP),
+ ("Q14", "a prefix at its bans is logged as the hourly share", A,
+  "\t\trefused(http.StatusServiceUnavailable, \"temporarily_unavailable\", \"revocation_scope_bans_full\"",
+  "\t\trefused(http.StatusServiceUnavailable, \"temporarily_unavailable\", \"revocation_scope_full\"",
+  API, BANLOG),
  ("X1", "the jti is spent before the resource is selected", XA,
   "\teffectiveResource, err := xaa.SelectResource(",
   "\tif err := s.Replay.Spend(result, now); err != nil {\n\t\tdeny(\"invalid_grant\", xaaReasonFor(err), nil)\n\t\treturn\n\t}\n\teffectiveResource, err := xaa.SelectResource(",

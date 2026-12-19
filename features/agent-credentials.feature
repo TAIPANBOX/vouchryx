@@ -230,6 +230,12 @@ Feature: An agent's own credential, and stopping an agent with one action
     When the hour passes and it bans the next thousand, three times over
     Then each round is taken, one more within the same hour is refused, and every earlier ban still stands
 
+  # @test:TestOnePrefixCannotTakeEveryScopedBan
+  Scenario: One scoped key cannot take every ban the other scoped keys could make
+    Given a revoke key scoped to people that has banned as many people as one prefix may, over many hours
+    When it bans one more, revokes one more, and another scoped key bans
+    Then its ban is refused, its revocation is taken, and the other key's ban is taken
+
   # @test:TestARepeatedScopedRevocationAtTheShareIsNotRefused
   Scenario: A scoped key at its share may repeat a revocation it already made
     Given a revoke key scoped to people at its share

@@ -1059,7 +1059,12 @@ not a convenience.
     ceiling on a feed that bans leavers (found in review: after its
     thousandth ban such a feed would be refused for good, and the leaver's
     tokens left unrevoked); a ban's revocation half is a live entry and
-    counts like any other. Past its share the answer is 503
+    counts like any other. The standing bans under one prefix are capped
+    apart, at `revoke.MaxBansPerScope` (4,500, half of what the scoped keys
+    hold together), so one leaked scoped key cannot take every ban the other
+    scoped keys could make; that cap is for good, so its refusal is
+    `revocation_scope_bans_full` in the log, telling an operator that a lift
+    or a bare key, not an hour, frees room. Past its share the answer is 503
     `temporarily_unavailable`, `revocation_scope_full` in the log through
     `refuse`; past the reserve it is `revocation_list_full`, whose log detail
     names the key and whether it is scoped. Neither 503 says `"revoked":
@@ -1081,9 +1086,11 @@ not a convenience.
     `TestScopedKeysTogetherLeaveRoomForTheUnscoped`,
     `TestAScopedKeysStandingBansAreNotCappedByItsShare`,
     `TestScopedBansTogetherLeaveRoomForTheUnscoped`,
+    `TestOnePrefixCannotTakeEveryScopedBan`,
     `TestAScopedAddWithNoPrefixIsRefused` (`internal/revoke`),
     `TestAScopedKeyThatFilledItsShareLeavesTheListToOtherKeys`
-    (`internal/api`), all red first; mutants Q1 to Q12 of
+    `TestAScopedKeyAtItsPrefixsBansIsToldApartFromTheHourlyShare`
+    (`internal/api`), all red first; mutants Q1 to Q14 of
     `scripts/scope-quota-mutants.sh`, run by CI on every pull request, with
     three teeth cases. Scenarios: `features/agent-credentials.feature`)*
     *(gate: `scripts/every-revoke-asks-its-scope.sh`, which discovers every
