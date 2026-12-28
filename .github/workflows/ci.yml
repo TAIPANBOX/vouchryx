@@ -87,6 +87,8 @@ jobs:
         run: ./scripts/base-images-pinned-by-digest.sh
       - name: the 1.0 compatibility surface is in the code and the doc
         run: ./scripts/compat-surface.sh
+      - name: CLAUDE.md is an index of the invariants, one file each
+        run: ./scripts/invariants-are-indexed.sh
       - name: the gates have teeth
         run: ./scripts/gates-have-teeth.sh
 

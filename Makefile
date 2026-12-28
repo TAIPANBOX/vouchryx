@@ -5,3 +5,4 @@ test:
 gates:
 	./scripts/features-are-bound.sh
 	./scripts/readme-numbers.sh
+	./scripts/invariants-are-indexed.sh

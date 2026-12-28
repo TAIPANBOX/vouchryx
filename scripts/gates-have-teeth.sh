@@ -600,6 +600,47 @@ fault "audit: an unrelated comment beside a record" \
   internal/api/store.go '	return nil, storeErr, s.appendAudit(a)' '	return nil, storeErr, s.appendAudit(a) // recorded' \
   pass ./scripts/every-list-change-is-audited.sh
 
+# Invariant 40: CLAUDE.md lists the invariants, docs/invariants/ holds their text.
+# The planted citation is assembled, so this file never trips the gate it tests.
+fault "invariants-are-indexed: a text no line of CLAUDE.md names" \
+  CLAUDE.md '- 2 A token is verified with the key it names and no other.
+' '' \
+  fail ./scripts/invariants-are-indexed.sh
+
+fault "invariants-are-indexed: a line with no text behind it" \
+  CLAUDE.md '- 2 A token is verified with the key it names and no other.' '- 2 A token is verified with the key it names and no other.
+- 999 A rule nobody wrote down.' \
+  fail ./scripts/invariants-are-indexed.sh
+
+fault "invariants-are-indexed: one invariant listed twice" \
+  CLAUDE.md '- 2 A token is verified with the key it names and no other.' '- 2 A token is verified with the key it names and no other.
+- 2 A token is verified with the key it names and no other.' \
+  fail ./scripts/invariants-are-indexed.sh
+
+fault "invariants-are-indexed: the title in the list is not the one in the file" \
+  CLAUDE.md '- 2 A token is verified with the key it names and no other.' '- 2 A token is verified with the key it names and nothing else.' \
+  fail ./scripts/invariants-are-indexed.sh
+
+fault "invariants-are-indexed: a text that opens with another number" \
+  docs/invariants/2.md '2. **' '3. **' \
+  fail ./scripts/invariants-are-indexed.sh
+
+fault "invariants-are-indexed: a citation of an invariant nobody wrote" \
+  README.md '(CLAUDE.md invariant 37): a' '(CLAUDE.md'' invariant 999): a' \
+  fail ./scripts/invariants-are-indexed.sh
+
+fault "invariants-are-indexed: CLAUDE.md over its ceiling" \
+  CLAUDE.md '- 2 A token is verified with the key it names and no other.' "$(printf '%s\n\n%041000d' '- 2 A token is verified with the key it names and no other.' 0)" \
+  fail ./scripts/invariants-are-indexed.sh
+
+fault "invariants-are-indexed: the list is gone, so nothing is measured" \
+  CLAUDE.md '## Invariants' '## Rules' \
+  fail ./scripts/invariants-are-indexed.sh
+
+fault_all_multi "invariants-are-indexed: a title reworded in both places" \
+  "CLAUDE.md docs/invariants/2.md" 'names and no other' 'names and nothing else' \
+  pass ./scripts/invariants-are-indexed.sh
+
 # Rule 4 (invariant 34): a verified workload names only the agent bound to the
 # issuer that verified it.
 fault "agents: the grant maps a workload by its subject alone" \
